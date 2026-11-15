@@ -11,6 +11,7 @@ A comprehensive Prometheus exporter for WAL-G backup and WAL monitoring for Post
 - **PITR window**: Calculate point-in-time recovery window size
 - **Storage health**: Monitor storage connectivity and latency
 - **Error tracking**: Comprehensive WAL-G operation error monitoring
+- **Primary-only mode**: In an HA cluster, only the exporter next to the primary queries the storage
 
 ## Metrics
 
@@ -53,6 +54,7 @@ The exporter provides the following metrics:
 
 ### Exporter Metrics
 
+- `walg_exporter_active` - 1 while this exporter runs wal-g commands, 0 while it is idle (see [Primary-only mode](#primary-only-mode-ha-clusters))
 - `walg_backup_list_duration_seconds` - Time taken to execute 'backup-list' during the last collector run
 - `walg_wal_verify_duration_seconds` - Time taken to execute 'wal-verify' during the last collector run
 - `walg_scrape_errors_total` - Total number of scrape errors
@@ -86,6 +88,12 @@ go build -o walg-exporter .
 
 - `-backup-list.scrape-interval` duration  
     Interval between backup-list scrapes. (default 1m0s)
+- `-pg.dsn` string  
+    PostgreSQL connection string for the role check. Empty uses the libpq environment (PGHOST, PGPORT, PGUSER, PGPASSWORD, PGPASSFILE, ...).
+- `-pg.primary-only`  
+    Run wal-g scrapes only while the local PostgreSQL is primary; stay idle otherwise, including when the role cannot be determined.
+- `-pg.role-check-interval` duration  
+    Interval between PostgreSQL role checks when -pg.primary-only is set. (default 15s)
 - `-storage-check.scrape-interval` duration  
     Interval between storage scrapes. (default 30s)
 - `-wal-verify.scrape-interval` duration  
@@ -129,6 +137,65 @@ The exporter executes the following WAL-G commands:
 - `wal-g backup-list --detail --json`: Lists currently available backups in storage.
 - `wal-g wal-verify integrity timeline --json`: Checks to ensure that WAL segment storage is healthy.
 - `wal-g st check read`: Check storage connectivity.
+
+The commands run one at a time, so at most one wal-g process runs at once. A `backup-list` or
+`wal-verify` run that takes longer than its scrape interval is killed and counted in `walg_errors_total`;
+`st check read` is killed after 10 seconds. A run that is stopped because the exporter shuts down or goes
+idle (see [Primary-only mode](#primary-only-mode-ha-clusters)) is not counted as an error.
+
+## Primary-only Mode (HA Clusters)
+
+In a cluster with one primary and several replicas, an exporter usually runs next to every node, and all of
+them read the same object storage. With `-pg.primary-only`, only the exporter next to the primary runs
+wal-g commands; the others stay idle, so the storage is queried once instead of once per node.
+
+```bash
+PGHOST=/var/run/postgresql PGUSER=walg_exporter \
+  ./walg-exporter -pg.primary-only
+```
+
+How it works:
+
+- At startup and every `-pg.role-check-interval`, the exporter connects to PostgreSQL and runs
+  `SELECT pg_is_in_recovery()`. It does not keep the connection open between checks.
+- If the server is a primary, the exporter runs the wal-g commands as usual. Otherwise it is idle:
+  it serves `/metrics` but runs no wal-g command.
+- **If the check fails** (server down, authentication error, timeout), the role is unknown and the exporter
+  is idle. It therefore starts idle until the first successful check, and it stops scraping when its own
+  PostgreSQL goes down.
+- After a failover or switchover, the exporter next to the new primary starts scraping within one
+  interval, and the one next to the old primary stops. A wal-g command that is still running when the
+  exporter goes idle is stopped and is not counted as an error.
+
+While idle, the exporter exports only `walg_exporter_active 0`, `walg_errors_total` and
+`walg_scrape_errors_total`. Storage and backup metrics are absent rather than 0, so replicas do not
+trigger alerts such as `walg_storage_up == 0`. After the exporter becomes active, those metrics read 0
+until the first scrape finishes, as they do at startup. Failed role checks are counted in
+`walg_errors_total{operation="role-check", error_type="connection_failed"|"query_failed"}`.
+
+Connection settings:
+
+- The connection must reach the **local** instance, e.g. its Unix socket or `localhost`. Do not use a
+  virtual IP, a service address or a multi-host connection string that can route to the primary from
+  every node: every exporter would then see a primary and scrape.
+- Any role that can log in is enough; `pg_is_in_recovery()` needs no privileges. `pg_hba.conf` must allow
+  the connection.
+- Pass passwords through `PGPASSWORD` or a password file (`PGPASSFILE`/`~/.pgpass`) rather than `-pg.dsn`,
+  which other users can see in the process list.
+- The exporter sets `application_name=walg-exporter` unless the connection string sets one.
+
+In a Patroni standby cluster, every node, including the standby leader, is in recovery, so all exporters
+there are idle.
+
+Useful alerts across the exporters of one cluster:
+
+```promql
+# No exporter is scraping (no primary, or every role check fails)
+sum(walg_exporter_active) == 0
+
+# More than one exporter is scraping
+sum(walg_exporter_active) > 1
+```
 
 ## Prometheus Configuration
 
@@ -222,15 +289,11 @@ The exporter includes comprehensive tests with mock WAL-G commands:
 
 ```bash
 # Test with included mock script
-./walg-exporter -walg.path=./mock-wal-g -backup-list.scrape-interval=10s
+./walg-exporter -walg.path=./mock-wal-g.sh -backup-list.scrape-interval=10s
 ```
 
-The mock script generates realistic test data including:
-
-- Full backups: `base_TIMESTAMP`
-- Incremental backups: `base_TIMESTAMP_D_BASEBACKUP`
-- Proper start/finish timestamps
-- Realistic LSN values
+The mock script prints the fixtures in `testdata/` (`backup-list.json` and `wal-verify.json`),
+which contain full and delta backups and a WAL timeline with a missing segment.
 
 ## Architecture
 
@@ -238,7 +301,7 @@ The exporter consists of several components:
 
 - **main.go**: HTTP server and command-line interface
 - **exporter.go**: Core Prometheus collector implementation with accurate backup type detection
-- **mock-wal-g**: Mock WAL-G script for testing
+- **mock-wal-g.sh**: Mock WAL-G script for testing
 
 ## Troubleshooting
 
