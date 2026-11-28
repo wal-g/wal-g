@@ -168,7 +168,11 @@ func pushBinlogs(ctx context.Context, uploadCtx *BinlogUploadContext, binlogs []
 	}
 
 	// Non-empty results contain binlogs to upload plus one successor needed only for metadata.
-	filteredBinlogs := filterBinlogsForUpload(binlogs, cache.LastArchivedBinlog, uploadCtx.UntilBinlog, filter)
+	filteredBinlogs, lastSkippedBinlog := filterBinlogsForUpload(binlogs, cache.LastArchivedBinlog, uploadCtx.UntilBinlog, filter)
+	if lastSkippedBinlog != "" {
+		cache.LastArchivedBinlog = lastSkippedBinlog
+		putCache(cache, uploadCtx.CacheFileName)
+	}
 
 	// Nothing to upload
 	if len(filteredBinlogs) == 0 {
@@ -251,6 +255,7 @@ func updateSentinelMetadata(sentinel *BinlogSentinelDto, metadata *BinlogMetadat
 
 	// Header read failures are logged by the caller; preserve the checkpoint and published gaps.
 	if metadata.PreviousGTIDs == nil || metadata.NextPreviousGTIDs == nil {
+		tracelog.WarningLogger.Printf("Skipping GTID metadata update for binlog %s: metadata unavailable", metadata.BinlogName)
 		return nil
 	}
 
@@ -277,14 +282,17 @@ func uploadBinlog(ctx context.Context, uploader internal.Uploader, file *os.File
 }
 
 // filterBinlogsForUpload returns binlogs to upload plus their successor for metadata.
+// It also returns the last binlog skipped by the GTID check so its progress can be cached.
 // It returns an empty slice when no binlogs need uploading.
-func filterBinlogsForUpload(binlogs []string, lastArchivedBinlog string, untilBinlog string, filter binlogGtidFilter) []string {
+func filterBinlogsForUpload(binlogs []string, lastArchivedBinlog string, untilBinlog string,
+	filter binlogGtidFilter) ([]string, string) {
 	if len(binlogs) == 0 {
-		return binlogs
+		return binlogs, ""
 	}
 
 	// Exclude the active binlog from uploads.
 	start, end := 0, len(binlogs)-1
+	lastSkippedBinlog := ""
 
 	// If we have local cache - use it to skip all previously uploaded files
 	if lastArchivedBinlog != "" {
@@ -311,17 +319,18 @@ func filterBinlogsForUpload(binlogs []string, lastArchivedBinlog string, untilBi
 				break
 			}
 			tracelog.DebugLogger.Printf("Skip binlog %v (gtid check)\n", binlogs[start])
+			lastSkippedBinlog = binlogs[start]
 			start++
 		}
 	}
 
 	// return empty slice if nothing to upload
 	if start == end {
-		return []string{}
+		return []string{}, lastSkippedBinlog
 	}
 
 	// Retain the final file only for reading the preceding file's end-state GTID header.
-	return binlogs[start : end+1]
+	return binlogs[start : end+1], lastSkippedBinlog
 }
 
 func readBinlogSentinel(ctx context.Context, folder storage.Folder) (BinlogSentinelDto, error) {

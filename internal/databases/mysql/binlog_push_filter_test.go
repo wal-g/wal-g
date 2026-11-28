@@ -24,6 +24,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 		until        string
 		gtidArchived string
 		expected     []string
+		lastSkipped  string
 	}{
 		{
 			name:         "no files",
@@ -32,6 +33,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        "",
 			gtidArchived: "",
 			expected:     []string{},
+			lastSkipped:  "",
 		},
 		{
 			name:         "only active file",
@@ -40,6 +42,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        "",
 			gtidArchived: "",
 			expected:     []string{},
+			lastSkipped:  "",
 		},
 		{
 			name:         "no filters",
@@ -48,6 +51,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        "",
 			gtidArchived: "",
 			expected:     binlogs,
+			lastSkipped:  "",
 		},
 		{
 			name:         "skip cached prefix",
@@ -56,6 +60,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        "",
 			gtidArchived: "",
 			expected:     binlogs[2:],
+			lastSkipped:  "",
 		},
 		{
 			name:         "cache before first file",
@@ -64,6 +69,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        "",
 			gtidArchived: "",
 			expected:     binlogs,
+			lastSkipped:  "",
 		},
 		{
 			name:         "all completed files cached",
@@ -72,6 +78,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        "",
 			gtidArchived: "",
 			expected:     []string{},
+			lastSkipped:  "",
 		},
 		{
 			name:         "apply until filter",
@@ -80,6 +87,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        binlogs[2],
 			gtidArchived: "",
 			expected:     binlogs[:3],
+			lastSkipped:  "",
 		},
 		{
 			name:         "until at first file",
@@ -88,6 +96,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        binlogs[0],
 			gtidArchived: "",
 			expected:     []string{},
+			lastSkipped:  "",
 		},
 		{
 			name:         "until before first file",
@@ -96,6 +105,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        "mysql-bin.000000",
 			gtidArchived: "",
 			expected:     []string{},
+			lastSkipped:  "",
 		},
 		{
 			name:         "until beyond active file",
@@ -104,6 +114,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        "mysql-bin.000100",
 			gtidArchived: "",
 			expected:     binlogs,
+			lastSkipped:  "",
 		},
 		{
 			name:         "until before cache",
@@ -112,6 +123,7 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        binlogs[0],
 			gtidArchived: "",
 			expected:     []string{},
+			lastSkipped:  "",
 		},
 		{
 			name:         "some files are filtered out by GTID filter",
@@ -120,22 +132,25 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        "",
 			gtidArchived: testDataBinlogServerUuid + ":1-2",
 			expected:     binlogs[2:],
-		},
-		{
-			name:         "all files are filtered out by GTID filter",
-			inputBinlogs: binlogs,
-			localCache:   "",
-			until:        "",
-			gtidArchived: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-5",
-			expected:     binlogs,
+			lastSkipped:  binlog2,
 		},
 		{
 			name:         "no files are filtered out by GTID filter",
 			inputBinlogs: binlogs,
 			localCache:   "",
 			until:        "",
+			gtidArchived: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-5",
+			expected:     binlogs,
+			lastSkipped:  "",
+		},
+		{
+			name:         "all files are filtered out by GTID filter",
+			inputBinlogs: binlogs,
+			localCache:   "",
+			until:        "",
 			gtidArchived: testDataBinlogServerUuid + ":1-5",
 			expected:     []string{},
+			lastSkipped:  binlog5,
 		},
 		{
 			name:         "all filters together",
@@ -144,6 +159,16 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 			until:        binlogs[3],
 			gtidArchived: testDataBinlogServerUuid + ":1-2",
 			expected:     binlogs[2:4],
+			lastSkipped:  binlog2,
+		},
+		{
+			name:         "until bounds skipped GTID progress",
+			inputBinlogs: binlogs,
+			localCache:   "",
+			until:        binlog3,
+			gtidArchived: testDataBinlogServerUuid + ":1-5",
+			expected:     []string{},
+			lastSkipped:  binlog2,
 		},
 	}
 	for _, tc := range cases {
@@ -156,8 +181,9 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 				gtidArchived:  archived.(*mysql.MysqlGTIDSet),
 			}
 			original := slices.Clone(tc.inputBinlogs)
-			got := filterBinlogsForUpload(tc.inputBinlogs, tc.localCache, tc.until, filter)
+			got, lastSkippedBinlog := filterBinlogsForUpload(tc.inputBinlogs, tc.localCache, tc.until, filter)
 			require.Equal(t, tc.expected, got)
+			require.Equal(t, tc.lastSkipped, lastSkippedBinlog)
 			require.Equal(t, original, tc.inputBinlogs, "filtering must not modify the binlog list")
 		})
 	}
