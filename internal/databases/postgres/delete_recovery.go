@@ -89,22 +89,20 @@ func reconcileDeletionProtection(name string, s, m internal.DeletionMetadata, da
 	var version int
 	_ = json.Unmarshal(s.Fields["Version"], &version)
 	sentinelKnown = sentinelKnown && version == 2
-	b.Permanent = compactPermanent || sentinelPermanent
-	compactValid := m.Problem == nil && compactKnown
-	sentinelValid := validV2DeletionProtection(s, sentinelKnown, &data.Sentinel)
-	if !compactValid && sentinelValid {
+	if m.Problem == nil && compactKnown {
+		b.Permanent = compactPermanent
+		b.ProtectionKnown = true
+		b.Problem = validateDeletionMetadataAgreement(name, data)
+		return b
+	}
+	// The sentinel records protection at creation. A later backup-mark may have added protection.
+	if sentinelPermanent && validV2DeletionProtection(s, sentinelKnown, &data.Sentinel) {
+		b.Permanent = true
+		b.ProtectionKnown = true
 		data.Meta = ExtendedMetadataDto{StartLsn: *data.Sentinel.BackupStartLSN, FinishLsn: *data.Sentinel.BackupFinishLSN,
 			IsPermanent: sentinelPermanent, SystemIdentifier: data.Sentinel.SystemIdentifier}
 		_ = json.Unmarshal(s.Fields["StartTime"], &data.Meta.StartTime)
 		_ = json.Unmarshal(s.Fields["FinishTime"], &data.Meta.FinishTime)
-	}
-	b.ProtectionKnown = compactValid || sentinelValid
-	if compactKnown && sentinelKnown && compactPermanent != sentinelPermanent {
-		b.Problem = fmt.Errorf("conflicting permanence metadata for %s", name)
-		b.ProtectionKnown = false
-	}
-	if compactValid {
-		b.Problem = errors.Join(b.Problem, validateDeletionMetadataAgreement(name, data))
 	}
 	return b
 }

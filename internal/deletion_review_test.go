@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/wal-g/wal-g/internal"
 	"github.com/wal-g/wal-g/internal/databases/greenplum"
 	"github.com/wal-g/wal-g/internal/databases/mysql"
 	"github.com/wal-g/wal-g/internal/databases/postgres"
+	"github.com/wal-g/wal-g/internal/multistorage/consts"
 	"github.com/wal-g/wal-g/pkg/storages/memory"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
 	"github.com/wal-g/wal-g/utility"
@@ -72,41 +74,34 @@ func TestProtectionLookupPreservesListingFailure(t *testing.T) {
 	}
 }
 
-func TestMarkRepairsV2ProtectionConflict(t *testing.T) {
-	for _, desired := range []bool{false, true} {
-		t.Run(fmt.Sprint(desired), func(t *testing.T) {
-			root := memory.NewFolder("", memory.NewKVS())
-			name := putPGRecovery(t, root, 1, desired)
-			base := root.GetSubFolder(utility.BaseBackupPath)
-			start := uint64(postgres.WalSegmentSize) + 1
-			recoveryPut(t, base, name+utility.SentinelSuffix, fmt.Sprintf(`{"Version":2,"LSN":%d,"FinishLSN":%d,"IsPermanent":%t,"future_field":{"keep":true}}`, start, start+5, !desired))
-			_, _, err := postgres.GetPermanentBackupsAndWalsChecked(t.Context(), root)
-			require.Error(t, err)
-			interactor := postgres.NewGenericMetaInteractor()
-			handler := internal.NewBackupMarkHandler(interactor, root)
-			names, err := handler.GetBackupsToMark(t.Context(), name, desired)
-			require.NoError(t, err)
-			require.Equal(t, []string{name}, names)
-			for _, n := range names {
-				require.NoError(t, interactor.SetIsPermanent(t.Context(), n, base, desired))
-			}
-			doc, err := internal.ReadDeletionMetadata(t.Context(), base, name+utility.SentinelSuffix, nil)
-			require.NoError(t, err)
-			require.NoError(t, doc.Problem)
-			marked, known := doc.Bool("IsPermanent")
-			require.True(t, known)
-			require.Equal(t, desired, marked)
-			require.JSONEq(t, `{"keep":true}`, string(doc.Fields["future_field"]))
-			_, _, err = postgres.GetPermanentBackupsAndWalsChecked(t.Context(), root)
-			require.NoError(t, err)
-			names, err = handler.GetBackupsToMark(t.Context(), name, desired)
-			require.NoError(t, err)
-			require.Empty(t, names)
-		})
+func TestMarkPreservesSentinelAndLatest(t *testing.T) {
+	now := time.Unix(1, 0)
+	kvs := memory.NewKVS(memory.WithCustomTime(func() time.Time { return now }))
+	root := memory.NewFolder("", kvs)
+	full := putReviewV2(t, root, 1, false, false, "")
+	key := utility.BaseBackupPath + full + utility.SentinelSuffix
+	before, ok := kvs.Load(key)
+	require.True(t, ok)
+	now = now.Add(time.Hour)
+	delta := putReviewV2(t, root, 2, false, false, full)
+	now = now.Add(time.Hour)
+	handler := internal.NewBackupMarkHandler(postgres.NewGenericMetaInteractor(), root)
+	for _, permanent := range []bool{true, false} {
+		handler.MarkBackup(t.Context(), full, permanent)
+		after, ok := kvs.Load(key)
+		require.True(t, ok)
+		require.Equal(t, before, after)
+		latest, err := internal.GetLatestBackup(t.Context(), root.GetSubFolder(utility.BaseBackupPath))
+		require.NoError(t, err)
+		require.Equal(t, delta, latest.Name)
+		backups, wals, err := postgres.GetPermanentBackupsAndWalsChecked(t.Context(), root)
+		require.NoError(t, err)
+		require.Equal(t, permanent, backups[postgres.PermanentObject{Name: full, StorageName: consts.DefaultStorage}])
+		require.Equal(t, permanent, wals[postgres.PermanentObject{Name: postgres.WalSegmentNo(1).GetFilename(1), StorageName: consts.DefaultStorage}])
 	}
 }
 
-func TestUserDataDoesNotResolveProtectionConflict(t *testing.T) {
+func TestUserDataPreservesSentinelProtection(t *testing.T) {
 	root := memory.NewFolder("", memory.NewKVS())
 	name := putPGRecovery(t, root, 1, false)
 	base := root.GetSubFolder(utility.BaseBackupPath)
@@ -135,16 +130,16 @@ func putReviewV2(t *testing.T, root storage.Folder, number int, compact, sentine
 	recoveryPut(t, root.GetSubFolder(utility.BaseBackupPath), name+utility.SentinelSuffix, string(raw))
 	return name
 }
-func TestMarkRepairsAncestorsAndProtectsV2Dependents(t *testing.T) {
+func TestMarkUpdatesAncestorsAndProtectsV2Dependents(t *testing.T) {
 	root := memory.NewFolder("", memory.NewKVS())
-	parent := putReviewV2(t, root, 1, true, false, "")
+	parent := putReviewV2(t, root, 1, false, true, "")
 	child := putReviewV2(t, root, 2, true, true, parent)
 	marker := internal.NewBackupMarkHandler(postgres.NewGenericMetaInteractor(), root)
 	names, err := marker.GetBackupsToMark(t.Context(), child, true)
 	require.NoError(t, err)
 	require.Equal(t, []string{parent}, names)
 	require.NoError(t, postgres.NewGenericMetaSetter().SetIsPermanent(t.Context(), parent, root.GetSubFolder(utility.BaseBackupPath), true))
-	putReviewV2(t, root, 2, false, true, parent)
+	putReviewV2(t, root, 2, true, false, parent)
 	_, err = marker.GetBackupsToMark(t.Context(), parent, false)
 	require.Error(t, err)
 }
@@ -170,34 +165,27 @@ func (f markWriteFailure) PutObject(ctx context.Context, key string, r io.Reader
 }
 func TestV2MarkRetriesAfterWriteFailure(t *testing.T) {
 	for _, desired := range []bool{false, true} {
-		for _, part := range []string{"sentinel", "compact"} {
-			for _, commit := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%t/%s/%t", desired, part, commit), func(t *testing.T) {
-					root := memory.NewFolder("", memory.NewKVS())
-					name := putReviewV2(t, root, 1, !desired, !desired, "")
-					base := root.GetSubFolder(utility.BaseBackupPath)
-					key := name + utility.SentinelSuffix
-					if part == "compact" {
-						key = name + "/metadata.json"
-					}
-					var writes []string
-					err := postgres.NewGenericMetaSetter().SetIsPermanent(t.Context(), name, markWriteFailure{base, key, commit, &writes}, desired)
-					require.ErrorContains(t, err, "injected write failure")
-					if part == "sentinel" {
-						require.Equal(t, []string{key}, writes)
-					}
-					marker := internal.NewBackupMarkHandler(postgres.NewGenericMetaInteractor(), root)
-					names, err := marker.GetBackupsToMark(t.Context(), name, desired)
-					require.NoError(t, err)
-					for _, n := range names {
-						require.NoError(t, postgres.NewGenericMetaSetter().SetIsPermanent(t.Context(), n, base, desired))
-					}
-					b, err := postgres.LoadDeletionBackup(t.Context(), root, name)
-					require.NoError(t, err)
-					require.NoError(t, b.Problem)
-					require.Equal(t, desired, b.Permanent)
-				})
-			}
+		for _, commit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%t/%t", desired, commit), func(t *testing.T) {
+				root := memory.NewFolder("", memory.NewKVS())
+				name := putReviewV2(t, root, 1, !desired, !desired, "")
+				base := root.GetSubFolder(utility.BaseBackupPath)
+				key := name + "/metadata.json"
+				var writes []string
+				err := postgres.NewGenericMetaSetter().SetIsPermanent(t.Context(), name, markWriteFailure{base, key, commit, &writes}, desired)
+				require.ErrorContains(t, err, "injected write failure")
+				require.Equal(t, []string{key}, writes)
+				marker := internal.NewBackupMarkHandler(postgres.NewGenericMetaInteractor(), root)
+				names, err := marker.GetBackupsToMark(t.Context(), name, desired)
+				require.NoError(t, err)
+				for _, n := range names {
+					require.NoError(t, postgres.NewGenericMetaSetter().SetIsPermanent(t.Context(), n, base, desired))
+				}
+				b, err := postgres.LoadDeletionBackup(t.Context(), root, name)
+				require.NoError(t, err)
+				require.NoError(t, b.Problem)
+				require.Equal(t, desired, b.Permanent)
+			})
 		}
 	}
 }
