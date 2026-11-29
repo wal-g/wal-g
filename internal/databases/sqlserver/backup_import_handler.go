@@ -10,7 +10,6 @@ import (
 	"github.com/wal-g/tracelog"
 	"github.com/wal-g/wal-g/internal"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
-	"github.com/wal-g/wal-g/utility"
 )
 
 func prepareBackupImportSpec(ctx context.Context,
@@ -80,14 +79,9 @@ func HandleBackupImport(ctx context.Context, externalConfig string, importDataba
 	tracelog.ErrorLogger.FatalOnError(err)
 	defer lock.Close()
 
-	var backupName string
-	var sentinel *SentinelDto
-	backup, err := internal.GetBackupByName(ctx, internal.LatestString, utility.BaseBackupPath, folder)
-	tracelog.ErrorLogger.FatalfOnError("can't find latest backup: %v", err)
-	backupName = backup.Name
-	sentinel = new(SentinelDto)
-	err = backup.FetchSentinel(ctx, sentinel)
-	tracelog.ErrorLogger.FatalOnError(err)
+	backup, sentinel, err := fetchBackup(ctx, folder, internal.LatestString)
+	tracelog.ErrorLogger.FatalfOnError("can't read latest backup: %v", err)
+	backupName := backup.Name
 
 	err = runParallel(func(i int) error {
 		return importSingleDatabaseBackup(ctx, backupName, dbnames[i], externalFolder, databaseFiles[dbnames[i]])
@@ -95,9 +89,8 @@ func HandleBackupImport(ctx context.Context, externalConfig string, importDataba
 	tracelog.ErrorLogger.FatalfOnError("overall import failed: %v", err)
 
 	sentinel.Databases = uniq(append(sentinel.Databases, dbnames...))
-	uploader := internal.NewRegularUploader(nil, folder.GetSubFolder(utility.BaseBackupPath))
 	tracelog.InfoLogger.Printf("uploading sentinel: %s", sentinel)
-	err = internal.UploadSentinel(ctx, uploader, sentinel, backupName)
+	err = backup.UploadSentinel(ctx, sentinel)
 	tracelog.ErrorLogger.FatalfOnError("failed to save sentinel: %v", err)
 
 	tracelog.InfoLogger.Printf("import finished")

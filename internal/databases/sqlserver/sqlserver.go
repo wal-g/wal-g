@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/wal-g/tracelog"
+	"github.com/wal-g/wal-g/internal"
 	conf "github.com/wal-g/wal-g/internal/config"
 	"github.com/wal-g/wal-g/internal/databases/sqlserver/blob"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
@@ -296,6 +297,18 @@ func quoteName(name string) string {
 
 func quoteValue(val string) string {
 	return "'" + strings.ReplaceAll(val, "'", "''") + "'"
+}
+
+var Backups internal.BackupOrder = internal.SortBackupsByNameTime
+
+func fetchBackup(ctx context.Context, root storage.Folder, name string) (internal.Backup, *SentinelDto, error) {
+	backup, err := Backups.ByName(ctx, name, root)
+	if err != nil {
+		return internal.Backup{}, nil, err
+	}
+	var sentinel SentinelDto
+	err = backup.FetchSentinel(ctx, &sentinel)
+	return backup, &sentinel, err
 }
 
 func generateDatabaseBackupName() string {

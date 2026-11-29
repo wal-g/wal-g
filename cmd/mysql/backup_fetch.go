@@ -51,7 +51,7 @@ func createTargetBackupSelector(args []string, fetchTargetUserData string) (inte
 	if len(args) >= 1 {
 		fetchTargetBackupName = args[0]
 	}
-	return internal.NewTargetBackupSelector(fetchTargetUserData, fetchTargetBackupName, mysql.NewGenericMetaFetcher())
+	return mysql.NewTargetBackupSelector(fetchTargetUserData, fetchTargetBackupName)
 }
 
 func init() {

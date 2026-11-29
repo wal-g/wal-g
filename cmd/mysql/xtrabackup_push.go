@@ -42,8 +42,11 @@ var (
 				deltaFromUserData = viper.GetString(conf.DeltaFromUserDataSetting)
 			}
 
-			deltaBaseSelector, err := internal.NewDeltaBaseSelector(
-				deltaFromName, deltaFromUserData, mysql.NewGenericMetaFetcher())
+			baseName := deltaFromName
+			if baseName == "" && deltaFromUserData == "" {
+				baseName = internal.LatestString
+			}
+			deltaBaseSelector, err := mysql.NewTargetBackupSelector(deltaFromUserData, baseName)
 			tracelog.ErrorLogger.FatalOnError(err)
 
 			uploader, err := internal.ConfigureSplitUploader(cmd.Context())
