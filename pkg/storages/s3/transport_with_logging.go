@@ -12,6 +12,7 @@ type loggingTransport struct {
 }
 
 func (s *loggingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	tracelog.DebugLogger.Printf("HTTP request: %s %s://%s%s", r.Method, r.URL.Scheme, r.URL.Host, r.URL.EscapedPath())
 	resp, err := s.underlying.RoundTrip(r)
 	if err != nil {
 		return resp, err
