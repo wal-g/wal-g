@@ -27,7 +27,7 @@ var (
 			if detail {
 				mysql.HandleDetailedBackupList(cmd.Context(), storage.RootFolder().GetSubFolder(utility.BaseBackupPath), pretty, json)
 			} else {
-				internal.HandleDefaultBackupList(cmd.Context(), storage.RootFolder().GetSubFolder(utility.BaseBackupPath), pretty, json)
+				mysql.Backups.HandleBackupList(cmd.Context(), storage.RootFolder().GetSubFolder(utility.BaseBackupPath), pretty, json)
 			}
 		},
 	}

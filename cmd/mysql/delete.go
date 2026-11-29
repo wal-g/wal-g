@@ -81,8 +81,8 @@ func runDeleteTarget(cmd *cobra.Command, args []string) {
 	tracelog.ErrorLogger.FatalOnError(err)
 
 	backupName := args[0]
-	backupSelector, err := internal.NewBackupNameSelector(backupName, true) //todo: add selection by userdata
-	tracelog.ErrorLogger.PrintOnError(err)
+	backupSelector, err := mysql.NewTargetBackupSelector("", backupName) //todo: add selection by userdata
+	tracelog.ErrorLogger.FatalOnError(err)
 
 	deleteHandler.HandleDeleteTarget(cmd.Context(), backupSelector, confirmed, findFullBackup)
 

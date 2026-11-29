@@ -21,11 +21,7 @@ func HandleLogRestore(ctx context.Context, backupName string, untilTS string, db
 
 	folder := st.RootFolder()
 
-	backup, err := internal.GetBackupByName(ctx, backupName, utility.BaseBackupPath, folder)
-	tracelog.ErrorLogger.FatalOnError(err)
-
-	sentinel := new(SentinelDto)
-	err = backup.FetchSentinel(ctx, sentinel)
+	backup, sentinel, err := fetchBackup(ctx, folder, backupName)
 	tracelog.ErrorLogger.FatalOnError(err)
 
 	db, err := getSQLServerConnection(ctx)

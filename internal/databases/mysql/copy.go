@@ -70,7 +70,14 @@ func BuildCopyPlan(
 	if err != nil {
 		return nil, err
 	}
-	names, err := plan.ResolveBackupNames(ctx, backupName)
+	var names []string
+	if backupName == "" {
+		names, err = plan.ResolveBackupNames(ctx, backupName)
+	} else {
+		var backup internal.Backup
+		backup, err = Backups.ByName(ctx, backupName, from)
+		names = []string{backup.Name}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -158,8 +165,16 @@ func addMySQLBackupChain(
 	if err != nil {
 		return StreamSentinelDto{}, 0, err
 	}
+	reader, err := backup.Folder.ReadObject(ctx, internal.SentinelNameFromBackup(name))
+	if err != nil {
+		return StreamSentinelDto{}, 0, err
+	}
+	raw, err := io.ReadAll(reader)
+	if err := errors.Join(err, reader.Close()); err != nil {
+		return StreamSentinelDto{}, 0, err
+	}
 	var sentinel StreamSentinelDto
-	if err := backup.FetchSentinel(ctx, &sentinel); err != nil {
+	if err := json.Unmarshal(raw, &sentinel); err != nil {
 		return StreamSentinelDto{}, 0, fmt.Errorf("read MySQL backup %q sentinel: %w", name, err)
 	}
 	if state[name] == 2 {
@@ -178,32 +193,35 @@ func addMySQLBackupChain(
 	if err := plan.AddBackup(name, prefix+name); err != nil {
 		return StreamSentinelDto{}, 0, err
 	}
-	if prefix != "" {
-		rewritten := sentinel
-		if rewritten.IncrementFrom != nil {
-			value := prefix + *rewritten.IncrementFrom
-			rewritten.IncrementFrom = &value
-		}
-		if rewritten.IncrementFullName != nil {
-			value := prefix + *rewritten.IncrementFullName
-			rewritten.IncrementFullName = &value
-		}
-		data, err := json.Marshal(&rewritten)
-		if err != nil {
-			return StreamSentinelDto{}, 0, fmt.Errorf("rewrite MySQL backup %q sentinel: %w", name, err)
-		}
-		target := path.Join(strings.TrimSuffix(utility.BaseBackupPath, "/"),
-			internal.SentinelNameFromBackup(prefix+name))
-		plan.AddInline(target, data, copy.BackupCommitPhase, false)
+	raw, err = rewriteSentinelForCopy(raw, &sentinel, prefix)
+	if err != nil {
+		return StreamSentinelDto{}, 0, fmt.Errorf("rewrite MySQL backup %q sentinel: %w", name, err)
 	}
-	target := path.Join(strings.TrimSuffix(utility.BaseBackupPath, "/"),
-		internal.SentinelNameFromBackup(prefix+name))
+	target := path.Join(utility.BaseBackupPath, internal.SentinelNameFromBackup(prefix+name))
+	plan.AddInline(target, raw, copy.BackupCommitPhase, false)
 	if err := plan.SetOrder(target, copy.BackupCommitPhase, depth); err != nil {
 		return StreamSentinelDto{}, 0, err
 	}
 	depths[name] = depth
 	state[name] = 2
 	return sentinel, depth, nil
+}
+
+func rewriteSentinelForCopy(raw []byte, sentinel *StreamSentinelDto, prefix string) ([]byte, error) {
+	if prefix == "" {
+		return raw, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	if sentinel.IncrementFrom != nil {
+		fields["DeltaFrom"], _ = json.Marshal(prefix + *sentinel.IncrementFrom)
+	}
+	if sentinel.IncrementFullName != nil {
+		fields["DeltaFullName"], _ = json.Marshal(prefix + *sentinel.IncrementFullName)
+	}
+	return json.Marshal(fields)
 }
 
 func addMySQLHistory(plan *copy.Plan, start string) error {
