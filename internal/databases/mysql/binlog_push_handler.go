@@ -39,12 +39,10 @@ type BinlogUploadContext struct {
 	UntilBinlog   string
 }
 
-// binlogGtidFilter decides, based on gtid_archived, whether a binlog needs to be uploaded.
-// Implementations exist per MySQL flavor (mysqlGtidFilter, mariadbGtidFilter).
+// binlogGtidFilter decides whether a binlog needs uploading based on archived GTIDs.
+// Implementations read the headers required by each database flavor.
 type binlogGtidFilter interface {
-	// isValid returns true if the filter is properly configured for the current flavor.
 	isValid() bool
-	// shouldUpload determines if a binlog should be uploaded based on GTID checkpoint comparison.
 	shouldUpload(binlog, nextBinlog string) bool
 }
 
@@ -87,20 +85,13 @@ func HandleBinlogPush(ctx context.Context, uploader internal.Uploader, untilBinl
 }
 
 //gocyclo:ignore
-//nolint:funlen
 func pushBinlogs(ctx context.Context, uploadCtx *BinlogUploadContext, binlogs []string) error {
 	uploader := uploadCtx.Uploader
 	binlogsFolder := uploadCtx.BinlogsFolder
-	flavor := uploadCtx.Flavor
 
-	rootFolder := uploader.Folder()
-	uploadCtx.RootFolder = rootFolder
+	uploadCtx.RootFolder = uploader.Folder()
 	uploader.ChangeDirectory(BinlogPath)
 
-	binlogSentinelDto, err := readBinlogSentinel(ctx, rootFolder)
-	if err != nil {
-		return err
-	}
 	cache := getCache(uploadCtx.CacheFileName)
 	if len(binlogs) > 0 && cache.LastArchivedBinlog != "" {
 		if BinlogPrefix(binlogs[0]) != BinlogPrefix(cache.LastArchivedBinlog) ||
@@ -111,62 +102,12 @@ func pushBinlogs(ctx context.Context, uploadCtx *BinlogUploadContext, binlogs []
 		}
 	}
 
-	var filter binlogGtidFilter
-	if uploadCtx.CheckGTIDs {
-		switch flavor {
-		case mysql.MySQLFlavor:
-			var gtidArchived *mysql.MysqlGTIDSet
-			gtid, err := mysql.ParseMysqlGTIDSet(binlogSentinelDto.GTIDArchived)
-			if err != nil {
-				tracelog.WarningLogger.Printf(
-					"Failed to parse MySQL GTID set '%s': %v. Uploading all binlogs and rebuilding the archived GTID checkpoint from scratch.",
-					binlogSentinelDto.GTIDArchived, err)
-				binlogSentinelDto.GTIDArchived = ""
-			} else {
-				var ok bool
-				gtidArchived, ok = gtid.(*mysql.MysqlGTIDSet)
-				if !ok {
-					tracelog.WarningLogger.Printf(
-						"Failed to convert GTID to MysqlGTIDSet type. Uploading all binlogs and rebuilding the archived GTID checkpoint from scratch.")
-					gtidArchived = nil
-				}
-			}
-			filter = &mysqlGtidFilter{
-				binlogsFolder: binlogsFolder,
-				flavor:        flavor,
-				gtidArchived:  gtidArchived,
-				lastGtidSeen:  nil,
-			}
-		case mysql.MariaDBFlavor:
-			var mariadbGTID *mysql.MariadbGTIDSet
-			if binlogSentinelDto.GTIDArchived != "" {
-				gtid, err := mysql.ParseMariadbGTIDSet(binlogSentinelDto.GTIDArchived)
-				if err != nil {
-					tracelog.WarningLogger.Printf(
-						"Failed to parse MariaDB GTID set '%s': %v. Uploading all binlogs and rebuilding the archived GTID checkpoint from scratch.",
-						binlogSentinelDto.GTIDArchived, err)
-					binlogSentinelDto.GTIDArchived = ""
-				} else {
-					var ok bool
-					mariadbGTID, ok = gtid.(*mysql.MariadbGTIDSet)
-					if !ok {
-						tracelog.WarningLogger.Printf(
-							"Failed to convert GTID to MariadbGTIDSet type. Uploading all binlogs and rebuilding the archived GTID checkpoint from scratch.")
-						mariadbGTID = nil
-					}
-				}
-			}
-			filter = &mariadbGtidFilter{
-				binlogsFolder: binlogsFolder,
-				flavor:        flavor,
-				gtidArchived:  mariadbGTID,
-			}
-			tracelog.InfoLogger.Printf("Using MariaDB GTID filter for binlog push")
-		default:
-			return fmt.Errorf("unsupported flavor type: %s. Disable WALG_MYSQL_CHECK_GTIDS for current database", flavor)
-		}
+	archiveHelper, err := initializeBinlogArchiveHelper(ctx, uploadCtx)
+	if err != nil {
+		return err
 	}
 
+	filter := archiveHelper.newGTIDFilter(binlogsFolder)
 	// Non-empty results contain binlogs to upload plus one successor needed only for metadata.
 	filteredBinlogs, lastSkippedBinlog := filterBinlogsForUpload(binlogs, cache.LastArchivedBinlog, uploadCtx.UntilBinlog, filter)
 	if lastSkippedBinlog != "" {
@@ -179,54 +120,46 @@ func pushBinlogs(ctx context.Context, uploadCtx *BinlogUploadContext, binlogs []
 		return nil
 	}
 
-	nextFile, nextGTID, err := openBinlogFile(binlogsFolder, filteredBinlogs[0], flavor, uploadCtx.CheckGTIDs)
+	next, err := openBinlogFile(binlogsFolder, filteredBinlogs[0], archiveHelper)
 	if err != nil {
 		return err
 	}
 
 	// We expect no gaps between the selected local binlog files, so check only before the first upload.
-	if uploadCtx.CheckGTIDs && uploadCtx.TrackGaps && flavor == mysql.MySQLFlavor {
-		changed, err := updateSentinelGaps(&binlogSentinelDto, nextGTID, uploadCtx.GTIDPurged, maxBinlogGapEntries)
-		tracelog.WarningLogger.PrintOnError(err)
-		if changed {
-			if err := UploadBinlogSentinel(ctx, rootFolder, &binlogSentinelDto); err != nil {
-				return err
-			}
+	changed, err := archiveHelper.updateGaps(&next.metadata)
+	tracelog.WarningLogger.PrintOnError(err)
+	if changed {
+		binlogSentinelDto := archiveHelper.toDTO()
+		if err := UploadBinlogSentinel(ctx, uploadCtx.RootFolder, &binlogSentinelDto); err != nil {
+			return err
 		}
-	} else {
-		binlogSentinelDto.GapTracking = nil
 	}
 
-	for i := 0; i < len(filteredBinlogs)-1; i++ {
-		currentFile, currentGTID := nextFile, nextGTID
-		nextFile, nextGTID, err = openBinlogFile(binlogsFolder, filteredBinlogs[i+1], flavor, uploadCtx.CheckGTIDs)
+	for _, nextBinlog := range filteredBinlogs[1:] {
+		current := next
+		next, err = openBinlogFile(binlogsFolder, nextBinlog, archiveHelper)
 		if err != nil {
 			return err
 		}
 
-		if err = uploadBinlog(ctx, uploader, currentFile); err != nil {
+		if err = uploadBinlog(ctx, uploader, current.file); err != nil {
 			return err
 		}
-		utility.LoggedClose(currentFile, "failed to close binlog")
+		utility.LoggedClose(current.file, "failed to close binlog")
 
 		if uploadCtx.CheckGTIDs {
-			metadata := &BinlogMetadata{
-				BinlogName:        filteredBinlogs[i],
-				PreviousGTIDs:     currentGTID,
-				NextPreviousGTIDs: nextGTID,
-			}
-			err = updateSentinelMetadata(&binlogSentinelDto, metadata, flavor)
+			err = archiveHelper.addBinlogMetadata(&current.metadata, &next.metadata)
 			tracelog.WarningLogger.PrintOnError(err)
-
+			binlogSentinelDto := archiveHelper.toDTO()
 			if err := UploadBinlogSentinel(ctx, uploadCtx.RootFolder, &binlogSentinelDto); err != nil {
 				return err
 			}
 		}
 
-		cache.LastArchivedBinlog = filteredBinlogs[i]
+		cache.LastArchivedBinlog = current.metadata.BinlogName
 		putCache(cache, uploadCtx.CacheFileName)
 	}
-	utility.LoggedClose(nextFile, "failed to close binlog")
+	utility.LoggedClose(next.file, "failed to close binlog")
 	if uploadCtx.CheckGTIDs {
 		err := internal.PruneOldObjectVersions(ctx, uploadCtx.RootFolder, BinlogSentinelPath)
 		tracelog.WarningLogger.PrintOnError(err)
@@ -234,43 +167,25 @@ func pushBinlogs(ctx context.Context, uploadCtx *BinlogUploadContext, binlogs []
 	return nil
 }
 
-// openBinlogFile opens a binlog and reads its previous GTIDs when GTID checking is enabled.
-func openBinlogFile(binlogsFolder, binlog, flavor string, checkGTIDs bool) (*os.File, mysql.GTIDSet, error) {
+type openedBinlog struct {
+	file     *os.File
+	metadata BinlogMetadata
+}
+
+// openBinlogFile opens a binlog and reads its metadata, logging metadata errors without failing.
+// The caller must close the returned file.
+func openBinlogFile(binlogsFolder, binlog string, archiveHelper binlogArchiveHelper) (*openedBinlog, error) {
 	filename := path.Join(binlogsFolder, binlog)
 	file, err := os.Open(filename)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to open binlog %s: %w", filename, err)
+		return nil, fmt.Errorf("failed to open binlog %s: %w", filename, err)
 	}
-	if !checkGTIDs {
-		return file, nil, nil
-	}
-
-	previousGTIDs, err := readBinlogFilePreviousGTIDs(file, flavor)
+	previousGTIDs, err := archiveHelper.readPreviousGTIDs(file)
 	tracelog.WarningLogger.PrintOnError(err)
-	return file, previousGTIDs, nil
-}
-
-func updateSentinelMetadata(sentinel *BinlogSentinelDto, metadata *BinlogMetadata, flavor string) error {
-	sentinel.LastUploadedBinlog = metadata.BinlogName
-
-	// Header read failures are logged by the caller; preserve the checkpoint and published gaps.
-	if metadata.PreviousGTIDs == nil || metadata.NextPreviousGTIDs == nil {
-		tracelog.WarningLogger.Printf("Skipping GTID metadata update for binlog %s: metadata unavailable", metadata.BinlogName)
-		return nil
-	}
-
-	archivedGTIDs, err := mysql.ParseGTIDSet(flavor, sentinel.GTIDArchived)
-	if err != nil {
-		return fmt.Errorf("failed to apply binlog metadata: %w", err)
-	}
-
-	binlogGTIDs := metadata.GTIDs(flavor)
-	if err := archivedGTIDs.Update(binlogGTIDs.String()); err != nil {
-		return fmt.Errorf("failed to apply binlog metadata: %w", err)
-	}
-
-	sentinel.GTIDArchived = archivedGTIDs.String()
-	return nil
+	return &openedBinlog{
+		file:     file,
+		metadata: BinlogMetadata{BinlogName: binlog, previousGTIDs: previousGTIDs},
+	}, nil
 }
 
 func uploadBinlog(ctx context.Context, uploader internal.Uploader, file *os.File) error {
@@ -331,6 +246,20 @@ func filterBinlogsForUpload(binlogs []string, lastArchivedBinlog string, untilBi
 
 	// Retain the final file only for reading the preceding file's end-state GTID header.
 	return binlogs[start : end+1], lastSkippedBinlog
+}
+
+// initializeBinlogArchiveHelper reads the sentinel and selects the metadata helper for this run.
+func initializeBinlogArchiveHelper(ctx context.Context, uploadCtx *BinlogUploadContext) (binlogArchiveHelper, error) {
+	if !uploadCtx.CheckGTIDs {
+		return noopBinlogArchiveHelper{}, nil
+	}
+
+	sentinel, err := readBinlogSentinel(ctx, uploadCtx.RootFolder)
+	if err != nil {
+		return nil, err
+	}
+
+	return newBinlogArchiveHelper(sentinel, uploadCtx.Flavor, uploadCtx.GTIDPurged, uploadCtx.TrackGaps)
 }
 
 func readBinlogSentinel(ctx context.Context, folder storage.Folder) (BinlogSentinelDto, error) {

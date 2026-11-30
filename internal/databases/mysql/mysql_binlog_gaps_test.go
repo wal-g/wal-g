@@ -98,13 +98,14 @@ func TestCalculateGap(t *testing.T) {
 			require.NoError(t, err)
 			purgedGTIDs, err := mysql.ParseMysqlGTIDSet(tc.gtidPurged)
 			require.NoError(t, err)
-			sentinel := BinlogSentinelDto{GTIDArchived: tc.gtidArchived, GapTracking: tc.existingGaps}
+			archiveHelper := newMySQLBinlogArchiveHelper(
+				BinlogSentinelDto{GTIDArchived: tc.gtidArchived, GapTracking: tc.existingGaps}, purgedGTIDs, true)
 
-			gap, err := calculateGap(&sentinel, previousGTIDs, purgedGTIDs)
+			gap, err := archiveHelper.calculateGap(&BinlogMetadata{previousGTIDs: previousGTIDs})
 
 			require.NoError(t, err)
 			require.Equal(t, tc.expectedGap, gap.String())
-			require.Equal(t, tc.gtidArchived, sentinel.GTIDArchived)
+			require.Equal(t, tc.gtidArchived, archiveHelper.toDTO().GTIDArchived)
 			require.Equal(t, tc.previousGTIDs, previousGTIDs.String())
 			require.Equal(t, tc.gtidPurged, purgedGTIDs.String())
 		})
@@ -191,12 +192,14 @@ func TestAppendGap(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gaps := tc.initialGaps
+			archiveHelper := newMySQLBinlogArchiveHelper(BinlogSentinelDto{GapTracking: &tc.initialGaps}, nil, false)
+			gap, err := mysql.ParseMysqlGTIDSet(tc.gap)
+			require.NoError(t, err)
 
-			err := appendGap(&gaps, tc.gap, tc.replayStopBinlog)
+			err = archiveHelper.appendGap(gap.(*mysql.MysqlGTIDSet), tc.replayStopBinlog)
 
 			require.NoError(t, err)
-			require.Equal(t, tc.expectedGaps, gaps)
+			require.Equal(t, tc.expectedGaps, *archiveHelper.toDTO().GapTracking)
 		})
 	}
 }
@@ -243,17 +246,17 @@ func TestCompactGaps(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gaps := tc.initialGaps
+			archiveHelper := newMySQLBinlogArchiveHelper(BinlogSentinelDto{GapTracking: &tc.initialGaps}, nil, false)
 
-			err := compactGaps(&gaps)
+			err := archiveHelper.compactGaps()
 
 			require.NoError(t, err)
-			require.Equal(t, tc.expectedGaps, gaps)
+			require.Equal(t, tc.expectedGaps, *archiveHelper.toDTO().GapTracking)
 		})
 	}
 }
 
-func TestUpdateSentinelGaps(t *testing.T) {
+func TestUpdateGaps(t *testing.T) {
 	const (
 		A = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 		B = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -355,7 +358,11 @@ func TestUpdateSentinelGaps(t *testing.T) {
 				GapTracking:        tc.initialGaps,
 			}
 
-			changed, err := updateSentinelGaps(&sentinel, previousGTIDs, purgedGTIDs, tc.maxGapArraySize)
+			archiveHelper := newMySQLBinlogArchiveHelper(sentinel, purgedGTIDs, true)
+			archiveHelper.maxGapArraySize = tc.maxGapArraySize
+
+			changed, err := archiveHelper.updateGaps(&BinlogMetadata{previousGTIDs: previousGTIDs})
+			sentinel = archiveHelper.toDTO()
 
 			require.NoError(t, err)
 			require.Equal(t, tc.expectedChanged, changed)

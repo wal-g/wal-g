@@ -1,15 +1,13 @@
 package mysql
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/stretchr/testify/require"
 )
 
-func TestApplyBinlogMetadata(t *testing.T) {
+func TestAddBinlogMetadata(t *testing.T) {
 	var anotherServerUuid = "00000000-0000-0000-0000-0000000000bb"
 	cases := []struct {
 		name                 string
@@ -49,20 +47,13 @@ func TestApplyBinlogMetadata(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			file := openPushTestFile(t, filepath.Join("testdata/binlogs", tc.uploadedBinlogFile))
-			successor := openPushTestFile(t, filepath.Join("testdata/binlogs", tc.successorFile))
-			currentGTID, err := readBinlogFilePreviousGTIDs(file, mysql.MySQLFlavor)
+			archiveHelper, err := newBinlogArchiveHelper(BinlogSentinelDto{GTIDArchived: tc.gtidArchivedInitial}, mysql.MySQLFlavor, nil, false)
 			require.NoError(t, err)
-			nextGTID, err := readBinlogFilePreviousGTIDs(successor, mysql.MySQLFlavor)
-			require.NoError(t, err)
-			metadata := &BinlogMetadata{
-				BinlogName:        tc.uploadedBinlogFile,
-				PreviousGTIDs:     currentGTID,
-				NextPreviousGTIDs: nextGTID,
-			}
-			sentinel := BinlogSentinelDto{GTIDArchived: tc.gtidArchivedInitial}
+			binlog := openPushTestFile(t, tc.uploadedBinlogFile, archiveHelper)
+			next := openPushTestFile(t, tc.successorFile, archiveHelper)
 
-			err = updateSentinelMetadata(&sentinel, metadata, mysql.MySQLFlavor)
+			err = archiveHelper.addBinlogMetadata(&binlog.metadata, &next.metadata)
+			sentinel := archiveHelper.toDTO()
 
 			require.NoError(t, err)
 			require.Equal(t, tc.expectedGtidArchived, sentinel.GTIDArchived)
@@ -71,10 +62,11 @@ func TestApplyBinlogMetadata(t *testing.T) {
 	}
 }
 
-func openPushTestFile(t *testing.T, filename string) *os.File {
+func openPushTestFile(t *testing.T, name string, archiveHelper binlogArchiveHelper) *openedBinlog {
 	t.Helper()
-	file, err := os.Open(filename)
+	binlog, err := openBinlogFile("testdata/binlogs", name, archiveHelper)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, file.Close()) })
-	return file
+	t.Cleanup(func() { require.NoError(t, binlog.file.Close()) })
+	require.NotNil(t, binlog.metadata.previousGTIDs)
+	return binlog
 }

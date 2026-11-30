@@ -49,20 +49,10 @@ type BinlogGap struct {
 	ReplayStopBinlog string `json:"ReplayStopBinlog"`
 }
 
+// BinlogMetadata describes one file's starting GTID position.
 type BinlogMetadata struct {
-	BinlogName        string
-	PreviousGTIDs     mysql.GTIDSet
-	NextPreviousGTIDs mysql.GTIDSet
-}
-
-// GTIDs returns the transactions contributed by the binlog for MySQL,
-// or its end-state checkpoint for MariaDB.
-func (metadata *BinlogMetadata) GTIDs(flavor string) mysql.GTIDSet {
-	gtids := metadata.NextPreviousGTIDs.Clone()
-	if flavor == mysql.MySQLFlavor {
-		gtidSetMinus(gtids.(*mysql.MysqlGTIDSet), metadata.PreviousGTIDs.(*mysql.MysqlGTIDSet))
-	}
-	return gtids
+	BinlogName    string
+	previousGTIDs mysql.GTIDSet
 }
 
 func (dto *BinlogSentinelDto) String() string {
@@ -110,7 +100,7 @@ func GetBinlogPreviousGTIDs(filename string, flavor string) (mysql.GTIDSet, erro
 
 func readBinlogFilePreviousGTIDs(file *os.File, flavor string) (mysql.GTIDSet, error) {
 	var result mysql.GTIDSet
-	// Read the header from the start, independently of the file offset after upload.
+	// Read the header from the start without changing the file offset used for upload.
 	err := parseBinlogPreviousGTIDs(io.NewSectionReader(file, 0, math.MaxInt64), flavor, &result)
 	if result == nil {
 		if err == nil {

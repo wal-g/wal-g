@@ -47,7 +47,7 @@ func (f *mariadbGtidFilter) isValid() bool {
 // 1. Extract GTIDs from the NEXT binlog (MARIADB_GTID_LIST_EVENT)
 // 2. This represents the end-state checkpoint of the CURRENT binlog
 // 3. If archived checkpoint already contains this end-state → skip (already uploaded)
-// 4. Otherwise → upload; checkpoint updates happen after each upload
+// 4. Otherwise → upload; the caller updates the checkpoint after success
 //
 // Why check the NEXT binlog?
 //   - Each binlog starts with MARIADB_GTID_LIST_EVENT containing all GTIDs
@@ -90,18 +90,15 @@ func (f *mariadbGtidFilter) shouldUpload(binlog, nextBinlog string) bool {
 		return true
 	}
 
-	metadata := &BinlogMetadata{NextPreviousGTIDs: nextPreviousGTIDs}
-	binlogGTIDs := metadata.GTIDs(f.flavor)
-
 	// Check if archived checkpoint already covers this binlog's end-state
 	// If gtidArchived.Contain(endState) → we already uploaded a binlog that reached this state
-	if f.gtidArchived.Contain(binlogGTIDs) {
+	if f.gtidArchived.Contain(nextPreviousGTIDs) {
 		tracelog.InfoLogger.Printf("Binlog %s end-state %s already covered by archived checkpoint %s. Skip. (mariadb gtid check)\n",
-			binlog, binlogGTIDs.String(), f.gtidArchived.String())
+			binlog, nextPreviousGTIDs.String(), f.gtidArchived.String())
 		return false
 	}
 
 	tracelog.InfoLogger.Printf("Should upload binlog %s with end-state checkpoint: %s (mariadb gtid check)\n",
-		binlog, binlogGTIDs.String())
+		binlog, nextPreviousGTIDs.String())
 	return true
 }

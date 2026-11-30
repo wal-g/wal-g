@@ -173,13 +173,9 @@ func TestFilterBinlogsForUpload(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			archived, err := mysql.ParseMysqlGTIDSet(tc.gtidArchived)
+			archiveHelper, err := newBinlogArchiveHelper(BinlogSentinelDto{GTIDArchived: tc.gtidArchived}, mysql.MySQLFlavor, nil, false)
 			require.NoError(t, err)
-			filter := &mysqlGtidFilter{
-				binlogsFolder: "testdata/binlogs",
-				flavor:        mysql.MySQLFlavor,
-				gtidArchived:  archived.(*mysql.MysqlGTIDSet),
-			}
+			filter := archiveHelper.newGTIDFilter("testdata/binlogs")
 			original := slices.Clone(tc.inputBinlogs)
 			got, lastSkippedBinlog := filterBinlogsForUpload(tc.inputBinlogs, tc.localCache, tc.until, filter)
 			require.Equal(t, tc.expected, got)
