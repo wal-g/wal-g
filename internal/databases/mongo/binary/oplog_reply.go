@@ -68,6 +68,9 @@ func runOplogReplay(
 			return err
 		}
 	}
+	if since == replayArgs.Until {
+		return nil
+	}
 	attempt.progress.Initialize(since)
 
 	if err = mongoClient.EnsureIsMaster(ctx); err != nil {
