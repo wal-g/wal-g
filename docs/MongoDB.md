@@ -246,8 +246,9 @@ Note: archiving works only on primary, but you can run it on any replicaset node
 
 Fetches oplog archives from storage and applies to mongodb instance (`MONGODB_URI`)
 
-User should specify SINCE and UNTIL boundaries (format: `timestamp.inc`, eg `1593554809.32`). Both of them should exist in storage.
-SINCE is included and UNTIL is NOT.
+Specify SINCE and UNTIL in `timestamp.inc` format, for example `1593554809.32`.
+If the resolved timestamps are equal, `oplog-replay` exits with status 0 without applying any operations.
+For a nonempty interval, both boundaries must exist in storage. Replay includes SINCE and excludes UNTIL.
 
 ```bash
 wal-g oplog-replay 1593554109.1 1593559109.1
