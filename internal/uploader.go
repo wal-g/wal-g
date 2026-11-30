@@ -11,6 +11,7 @@ import (
 
 	"github.com/wal-g/tracelog"
 	"github.com/wal-g/wal-g/internal/compression"
+	"github.com/wal-g/wal-g/internal/crypto/openpgp"
 	"github.com/wal-g/wal-g/internal/ioextensions"
 	"github.com/wal-g/wal-g/internal/statistics"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
@@ -52,6 +53,7 @@ type RegularUploader struct {
 	failed          atomic.Bool
 	tarSize         *atomic.Int64
 	dataSize        *atomic.Int64
+	pgpUploadKeys   *openpgp.UploadKeyCache
 }
 
 var _ Uploader = &RegularUploader{}
@@ -142,9 +144,16 @@ func (uploader *RegularUploader) Clone() Uploader {
 		failed:          atomic.Bool{},
 		tarSize:         uploader.tarSize,
 		dataSize:        uploader.dataSize,
+		pgpUploadKeys:   uploader.pgpUploadKeys,
 	}
 	clone.failed.Store(uploader.Failed())
 	return clone
+}
+
+// SetPGPUploadKeyCache enables reuse of file-backed OpenPGP keys across file
+// uploads. Set it before sharing the uploader with upload workers.
+func (uploader *RegularUploader) SetPGPUploadKeyCache(cache *openpgp.UploadKeyCache) {
+	uploader.pgpUploadKeys = cache
 }
 
 // TODO : unit tests
@@ -156,7 +165,15 @@ func (uploader *RegularUploader) uploadFile(ctx context.Context, file ioextensio
 	if uploader.dataSize != nil {
 		fileReader = utility.NewWithSizeReader(fileReader, uploader.dataSize)
 	}
-	compressedFile := CompressAndEncrypt(ctx, fileReader, uploader.Compressor, ConfigureCrypter())
+	crypter := ConfigureCrypter()
+	if uploader.pgpUploadKeys != nil {
+		var err error
+		crypter, err = uploader.pgpUploadKeys.ForUpload(crypter)
+		if err != nil {
+			return err
+		}
+	}
+	compressedFile := CompressAndEncrypt(ctx, fileReader, uploader.Compressor, crypter)
 	defer utility.LoggedClose(compressedFile, "close compressed upload")
 
 	dstPath := utility.SanitizePath(filename)

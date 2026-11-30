@@ -106,6 +106,11 @@ Removing a sentinel also does not protect a restore that has already read it.
 
 ## WAL pipelines
 
+- The daemon can reuse parsed public keys across WAL uploads. Read the
+  configured OpenPGP key file for each upload so replacement is observed, and
+  propagate read or parse errors. Each object still gets a new encryption
+  writer. See `internal/crypto/openpgp/upload_key_cache_test.go`.
+
 - Keep one `pgproto3.Backend` per `wal-send` connection, including startup and
   COPY: it can buffer the next query while reading CopyDone. Hand reading back
   to the command loop only after the COPY reader exits, and serialize each

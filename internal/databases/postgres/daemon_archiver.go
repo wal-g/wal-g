@@ -16,6 +16,7 @@ import (
 	"github.com/wal-g/wal-g/internal"
 	"github.com/wal-g/wal-g/internal/asm"
 	conf "github.com/wal-g/wal-g/internal/config"
+	"github.com/wal-g/wal-g/internal/crypto/openpgp"
 	"github.com/wal-g/wal-g/internal/multistorage"
 	"github.com/wal-g/wal-g/internal/statistics"
 	"golang.org/x/sync/semaphore"
@@ -76,10 +77,11 @@ func configureDaemonArchiver(ctx context.Context, st *multistorage.Storage) (*da
 	} else {
 		manager = asm.NewDataFolderASM(folder)
 	}
+	pgpUploadKeys := new(openpgp.UploadKeyCache)
 	a := newDaemonArchiver(ctx, concurrency, window, timeout, manager,
 		func(ctx context.Context) (*WalUploader, error) {
 			// Re-evaluate failover for each new WAL, not just at daemon startup.
-			return PrepareMultiStorageWalUploader(ctx, st.RootFolder(), "")
+			return prepareMultiStorageWalUploader(ctx, st.RootFolder(), "", pgpUploadKeys)
 		})
 	return a, nil
 }
