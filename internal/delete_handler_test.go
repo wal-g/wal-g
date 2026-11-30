@@ -367,3 +367,85 @@ func TestFindTargetBeforeForbiddenModifier(t *testing.T) {
 		})
 	}
 }
+
+func TestFindTargetRetainAfter(t *testing.T) {
+	atTime := func(minutes int) string {
+		return deleteBeforeBaseTime.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
+	}
+
+	testCases := []struct {
+		name           string
+		retentionCount int
+		afterStr       string
+		modifier       int
+		expected       string
+	}{
+		{"retain and name point to the same backup", 2, "base_003", NoDeleteModifier, "base_003"},
+		{"name is older than retained backups", 1, "base_002_D_001", NoDeleteModifier, "base_002_D_001"},
+		{"retained backups are older than name", 3, "base_004_D_003", NoDeleteModifier, "base_002_D_001"},
+		{"retain more than exists", 10, "base_003", NoDeleteModifier, "base_003"},
+		{"unknown name", 1, "base_999", NoDeleteModifier, "base_004_D_003"},
+		{"FULL skips delta backups", 2, "base_003", FullDeleteModifier, "base_001"},
+		{"FULL with name of delta backup", 1, "base_002_D_001", FullDeleteModifier, "base_003"},
+		{"FULL with no full backup after name", 1, "base_004_D_003", FullDeleteModifier, "base_003"},
+		{"FIND_FULL", 1, "base_004_D_003", FindFullDeleteModifier, "base_003"},
+		{"time of delta backup", 1, atTime(120), NoDeleteModifier, "base_002_D_001"},
+		{"time between backups", 1, atTime(150), NoDeleteModifier, "base_003"},
+		{"retained backups are older than time", 3, atTime(240), NoDeleteModifier, "base_002_D_001"},
+		{"FULL with time of delta backup", 1, atTime(120), FullDeleteModifier, "base_003"},
+		{"FULL with no full backup after time", 1, atTime(240), FullDeleteModifier, "base_003"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, err := createDeleteBeforeHandler().FindTargetRetainAfter(tc.retentionCount, tc.afterStr, tc.modifier)
+			assert.NoError(t, err)
+			require.NotNil(t, target)
+			assert.Equal(t, tc.expected, target.GetName())
+		})
+	}
+}
+
+func TestFindTargetRetainAfterNothingToDelete(t *testing.T) {
+	testCases := []struct {
+		name     string
+		afterStr string
+	}{
+		{"unknown name", "base_999"},
+		{"time after all backups", deleteBeforeBaseTime.Add(5 * time.Hour).Format(time.RFC3339)},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, err := createDeleteBeforeHandler().FindTargetRetainAfter(10, tc.afterStr, NoDeleteModifier)
+			assert.NoError(t, err)
+			assert.Nil(t, target)
+		})
+	}
+}
+
+func TestFindTargetRetainAfterNoBackups(t *testing.T) {
+	handler := CreateMockDeleteHandler([]BackupObject{}, nil)
+
+	target, err := handler.FindTargetRetainAfter(1, "base_001", NoDeleteModifier)
+	assert.NoError(t, err)
+	assert.Nil(t, target)
+}
+
+func TestFindTargetRetainAfterForbiddenModifier(t *testing.T) {
+	testCases := []struct {
+		name     string
+		afterStr string
+	}{
+		{"by name", "base_003"},
+		{"by time", deleteBeforeBaseTime.Format(time.RFC3339)},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, err := createDeleteBeforeHandler().FindTargetRetainAfter(1, tc.afterStr, ForceDeleteModifier)
+			assert.ErrorAs(t, err, &utility.ForbiddenActionError{})
+			assert.Nil(t, target)
+		})
+	}
+}

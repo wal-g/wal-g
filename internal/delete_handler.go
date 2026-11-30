@@ -287,7 +287,6 @@ func (h *DeleteHandler) FindTargetBySelector(ctx context.Context, targetSelector
 	return target, nil
 }
 
-// TODO: unit tests
 func (h *DeleteHandler) FindTargetRetainAfter(retentionCount int, afterStr string, modifier int) (BackupObject, error) {
 	timeLine, err := time.Parse(time.RFC3339, afterStr)
 	if err == nil {
@@ -297,7 +296,6 @@ func (h *DeleteHandler) FindTargetRetainAfter(retentionCount int, afterStr strin
 	return h.FindTargetRetainAfterName(retentionCount, afterStr, modifier)
 }
 
-// TODO: unit tests
 func (h *DeleteHandler) FindTargetRetainAfterName(
 	retentionCount int, name string, modifier int) (BackupObject, error) {
 	choiceFuncRetain := getRetainChoiceFunc(retentionCount, modifier)
@@ -335,7 +333,6 @@ func (h *DeleteHandler) FindTargetRetainAfterName(
 	return target2, nil
 }
 
-// TODO: unit tests
 func (h *DeleteHandler) FindTargetRetainAfterTime(retentionCount int, timeLine time.Time, modifier int,
 ) (BackupObject, error) {
 	choiceFuncRetain := getRetainChoiceFunc(retentionCount, modifier)
