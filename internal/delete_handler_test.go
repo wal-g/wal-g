@@ -271,6 +271,7 @@ func TestFindTargetBefore(t *testing.T) {
 		return deleteBeforeBaseTime.Add(time.Duration(minutes) * time.Minute).In(zone).Format(time.RFC3339)
 	}
 	moscow := time.FixedZone("MSK", 3*60*60)
+	localTime := deleteBeforeBaseTime.Add(150 * time.Minute).Local()
 
 	testCases := []struct {
 		name      string
@@ -286,6 +287,8 @@ func TestFindTargetBefore(t *testing.T) {
 		{"time of full backup", atTime(180, time.UTC), NoDeleteModifier, "base_003"},
 		{"time of delta backup", atTime(240, time.UTC), NoDeleteModifier, "base_004_D_003"},
 		{"time between backups", atTime(150, time.UTC), NoDeleteModifier, "base_003"},
+		{"local time", localTime.Format("2006-01-02T15:04:05"), NoDeleteModifier, "base_003"},
+		{"space-separated local time", localTime.Format(time.DateTime), NoDeleteModifier, "base_003"},
 		{"time before all backups", atTime(0, time.UTC), NoDeleteModifier, "base_001"},
 		{"time in another time zone", atTime(180, moscow), NoDeleteModifier, "base_003"},
 		{"time of full backup with FIND_FULL", atTime(180, time.UTC), FindFullDeleteModifier, "base_003"},
@@ -310,7 +313,7 @@ func TestFindTargetBeforeNotFound(t *testing.T) {
 	}{
 		{"unknown name", "base_999", NoDeleteModifier},
 		{"unknown name with FIND_FULL", "base_999", FindFullDeleteModifier},
-		{"date which is not RFC3339 is treated as a name", "2024-01-01", NoDeleteModifier},
+		{"date without a time is treated as a name", "2024-01-01", NoDeleteModifier},
 	}
 
 	for _, tc := range testCases {
@@ -372,6 +375,7 @@ func TestFindTargetRetainAfter(t *testing.T) {
 	atTime := func(minutes int) string {
 		return deleteBeforeBaseTime.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
 	}
+	localTime := deleteBeforeBaseTime.Add(90 * time.Minute).Local()
 
 	testCases := []struct {
 		name           string
@@ -394,6 +398,8 @@ func TestFindTargetRetainAfter(t *testing.T) {
 		{"retained backups are older than time", 3, atTime(240), NoDeleteModifier, "base_002_D_001"},
 		{"FULL with time of delta backup", 1, atTime(120), FullDeleteModifier, "base_003"},
 		{"FULL with no full backup after time", 1, atTime(240), FullDeleteModifier, "base_003"},
+		{"local time between backups", 1, localTime.Format("2006-01-02T15:04:05"), NoDeleteModifier, "base_002_D_001"},
+		{"offset with nanoseconds", 1, "2024-01-01T05:00:00.000000001+03:00", NoDeleteModifier, "base_003"},
 	}
 
 	for _, tc := range testCases {
