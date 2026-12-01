@@ -213,9 +213,17 @@ func (h *DeleteHandler) HandleDeleteEverything(ctx context.Context, args []strin
 	h.DeleteEverything(ctx, confirmed)
 }
 
+func parseDeleteTimestamp(value string) (time.Time, bool) {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", time.DateTime} {
+		if t, err := time.ParseInLocation(layout, value, time.Local); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
 func (h *DeleteHandler) FindTargetBefore(beforeStr string, modifier int) (BackupObject, error) {
-	timeLine, err := time.Parse(time.RFC3339, beforeStr)
-	if err == nil {
+	if timeLine, ok := parseDeleteTimestamp(beforeStr); ok {
 		return h.FindTargetBeforeTime(timeLine, modifier)
 	}
 
@@ -287,10 +295,8 @@ func (h *DeleteHandler) FindTargetBySelector(ctx context.Context, targetSelector
 	return target, nil
 }
 
-// TODO: unit tests
 func (h *DeleteHandler) FindTargetRetainAfter(retentionCount int, afterStr string, modifier int) (BackupObject, error) {
-	timeLine, err := time.Parse(time.RFC3339, afterStr)
-	if err == nil {
+	if timeLine, ok := parseDeleteTimestamp(afterStr); ok {
 		return h.FindTargetRetainAfterTime(retentionCount, timeLine, modifier)
 	}
 
@@ -753,10 +759,8 @@ func DeleteBeforeArgsValidator(cmd *cobra.Command, args []string) error {
 	if modifier == FullDeleteModifier {
 		return fmt.Errorf("unsupported moodifier for delete before command")
 	}
-	if before, err := time.Parse(time.RFC3339, beforeStr); err == nil {
-		if before.After(utility.TimeNowCrossPlatformUTC()) {
-			return fmt.Errorf("cannot delete before future date")
-		}
+	if before, ok := parseDeleteTimestamp(beforeStr); ok && before.After(utility.TimeNowCrossPlatformUTC()) {
+		return fmt.Errorf("cannot delete before future date")
 	}
 	return nil
 }
@@ -785,6 +789,9 @@ func DeleteEverythingArgsValidator(cmd *cobra.Command, args []string) error {
 }
 
 func DeleteRetainArgsValidator(cmd *cobra.Command, args []string) error {
+	if after := cmd.Flags().Lookup("after"); after != nil && after.Value.String() != "" {
+		return DeleteRetainAfterArgsValidator(cmd, append(args, after.Value.String()))
+	}
 	_, retentionStr := ExtractDeleteModifierFromArgs(args)
 	retentionNumber, err := strconv.Atoi(retentionStr)
 	if err != nil {
@@ -809,10 +816,8 @@ func DeleteRetainAfterArgsValidator(cmd *cobra.Command, args []string) error {
 	if retentionNumber <= 0 {
 		return fmt.Errorf("cannot retain less than one backup. Check out delete everything")
 	}
-	if before, err := time.Parse(time.RFC3339, afterStr); err == nil {
-		if before.After(utility.TimeNowCrossPlatformUTC()) {
-			return fmt.Errorf("cannot delete retain future date")
-		}
+	if after, ok := parseDeleteTimestamp(afterStr); ok && after.After(utility.TimeNowCrossPlatformUTC()) {
+		return fmt.Errorf("cannot delete retain future date")
 	}
 	return nil
 }
