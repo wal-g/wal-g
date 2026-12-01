@@ -61,6 +61,9 @@ func CreateParentDirs(fileName string, targetPath string) error {
 func WriteLocalFile(fileReader io.Reader, header *tar.Header, localFile *os.File, fsync bool) error {
 	_, err := io.Copy(localFile, fileReader)
 	if err != nil {
+		// Windows cannot delete a file while a handle is open. Callers' deferred
+		// Close then only reports an "already closed" error.
+		_ = localFile.Close()
 		err1 := os.Remove(localFile.Name())
 		if err1 != nil {
 			tracelog.ErrorLogger.Fatalf("failed to remove localFile '%s' because of error: %v",
