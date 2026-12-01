@@ -181,6 +181,12 @@ Example:
 
 Sends (not yet archived) binlogs to storage. Typically run in CRON.
 
+WAL-G omits `S3_RETENTION_PERIOD` and `S3_RETENTION_MODE` for uploads of
+`binlog_sentinel_005.json`, including copies made with `--with-history`.
+Binlog and backup objects keep their configured retention. Bucket-level default
+Object Lock retention still applies to the sentinel if configured; this exception
+does not change bucket policies or existing object versions.
+
 ```bash
 wal-g binlog-push
 ```
@@ -273,7 +279,7 @@ wal-g binlog-list
 
 ### ``backup-mark``
 
-Backups can be marked as permanent to prevent them from being removed when running ``delete``. To mark backup as permanent call `wal-g backup-mark -b backup_name`. To remove permanent flag - call `wal-g backup-mark -b backup_name -i`
+Backups can be marked as permanent to prevent them from being removed when running retention-based deletion. To mark backup as permanent call `wal-g backup-mark -b backup_name`. To remove permanent flag - call `wal-g backup-mark -b backup_name -i`
 When incremental backup is marked as permanent - all parent backups also marked as permanent.
 
 
@@ -441,3 +447,56 @@ Matching is case-sensitive.
 # Run all tests with pitr in their filenames for MySQL 8.4 (the default).
 make MYSQL_TEST_FILTER=pitr mysql_integration_test
 ```
+
+## Monitoring with Prometheus Exporter
+
+WAL-G has a Prometheus exporter for MySQL and MariaDB backup monitoring in `cmd/mysql/exporter`. It runs the `wal-g`
+binary and exposes the backups, binlogs, the data loss window (RPO), the gaps in the binlog coverage and the storage
+health as metrics.
+
+### Installation
+
+```bash
+cd cmd/mysql/exporter
+go build -o walg-mysql-exporter .
+```
+
+### Usage
+
+```bash
+./walg-mysql-exporter \
+  --web.listen-address=:9352 \
+  --walg.path=/usr/local/bin/wal-g \
+  --walg.config-path=/etc/wal-g/config.json
+```
+
+The metric names start with `walg_mysql` by default. Use `--database=mariadb` to get the `walg_mariadb` prefix instead.
+
+### Key Metrics
+
+- `walg_mysql_backup_finish_timestamp` - When backups completed
+- `walg_mysql_backup_duration_seconds` - How long backups took
+- `walg_mysql_backup_compressed_size_bytes` - Backup sizes
+- `walg_mysql_binlog_count` - Number of binlogs in storage
+- `walg_mysql_rpo_seconds` - Seconds since the most recent binlog was archived
+- `walg_mysql_binlog_gap_seconds` - Positive when the binlogs do not reach back to the latest backup
+- `walg_mysql_storage_up` - Storage connectivity status (1=up, 0=down)
+
+### Example Prometheus Queries
+
+**Time since last backup (hours)**:
+```promql
+(time() - max(walg_mysql_backup_finish_timestamp)) / 3600
+```
+
+**Alert if no backup in 25 hours**:
+```promql
+(time() - max(walg_mysql_backup_finish_timestamp)) / 3600 > 25
+```
+
+**Alert if point-in-time recovery has a hole**:
+```promql
+walg_mysql_binlog_gap_seconds > 0
+```
+
+For complete documentation, see [cmd/mysql/exporter/README.md](../cmd/mysql/exporter/README.md)

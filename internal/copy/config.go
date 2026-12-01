@@ -12,6 +12,8 @@ import (
 
 type ExecuteOptions struct {
 	MaxRetries             *int
+	Concurrency            int
+	StatConcurrency        int
 	UseServerSideCopy      bool
 	ServerSideCopyFallback bool
 	OverwriteConflicts     bool
@@ -24,27 +26,50 @@ func OptionsFromConfigs(source, destination *viper.Viper) (ExecuteOptions, error
 	if err != nil {
 		return ExecuteOptions{}, err
 	}
+	concurrency, err := configuredConcurrency(source, conf.CopyConcurrency)
+	if err != nil {
+		return ExecuteOptions{}, err
+	}
+	statConcurrency, err := configuredConcurrency(source, conf.CopyStatConcurrency)
+	if err != nil {
+		return ExecuteOptions{}, err
+	}
 	return ExecuteOptions{
 		MaxRetries:             &retries,
+		Concurrency:            concurrency,
+		StatConcurrency:        statConcurrency,
 		UseServerSideCopy:      rawCopyConfigEligible(source) && rawCopyConfigEligible(destination),
 		ServerSideCopyFallback: source.GetBool(conf.ServerSideCopyFallback) || destination.GetBool(conf.ServerSideCopyFallback),
 		OverwriteConflicts:     disasterCopyEnabled(source, destination),
 	}, nil
 }
 
+func sourceOrMainSetting(source *viper.Viper, setting string) string {
+	value := conf.CommonDefaultConfigValues[setting]
+	if viper.IsSet(setting) {
+		value = viper.GetString(setting)
+	}
+	if source != nil && source.InConfig(setting) {
+		value = source.GetString(setting)
+	}
+	return strings.TrimSpace(value)
+}
+
 func configuredCopyRetries(source *viper.Viper) (int, error) {
-	value := conf.CommonDefaultConfigValues[conf.DownloadFileRetriesSetting]
-	if viper.IsSet(conf.DownloadFileRetriesSetting) {
-		value = viper.GetString(conf.DownloadFileRetriesSetting)
-	}
-	if source != nil && source.InConfig(conf.DownloadFileRetriesSetting) {
-		value = source.GetString(conf.DownloadFileRetriesSetting)
-	}
-	retries, err := strconv.Atoi(strings.TrimSpace(value))
+	retries, err := strconv.Atoi(sourceOrMainSetting(source, conf.DownloadFileRetriesSetting))
 	if err != nil || retries < 0 {
 		return 0, fmt.Errorf("%s must be a nonnegative integer", conf.DownloadFileRetriesSetting)
 	}
 	return retries, nil
+}
+
+func configuredConcurrency(source *viper.Viper, setting string) (int, error) {
+	value := sourceOrMainSetting(source, setting)
+	concurrency, err := strconv.Atoi(value)
+	if err != nil || concurrency < conf.MinAllowedConcurrency {
+		return 0, fmt.Errorf("%s must be a positive integer, got %q", setting, value)
+	}
+	return concurrency, nil
 }
 
 func (o ExecuteOptions) copyRetries() (int, error) {
@@ -55,6 +80,24 @@ func (o ExecuteOptions) copyRetries() (int, error) {
 		return 0, fmt.Errorf("%s must be a nonnegative integer", conf.DownloadFileRetriesSetting)
 	}
 	return *o.MaxRetries, nil
+}
+
+func (o ExecuteOptions) copyConcurrency() (int, error) {
+	return optionConcurrency(o.Concurrency, conf.CopyConcurrency)
+}
+
+func (o ExecuteOptions) copyStatConcurrency() (int, error) {
+	return optionConcurrency(o.StatConcurrency, conf.CopyStatConcurrency)
+}
+
+func optionConcurrency(concurrency int, setting string) (int, error) {
+	if concurrency == 0 {
+		return configuredConcurrency(nil, setting)
+	}
+	if concurrency < conf.MinAllowedConcurrency {
+		return 0, fmt.Errorf("%s must be a positive integer, got %d", setting, concurrency)
+	}
+	return concurrency, nil
 }
 
 func disasterCopyEnabled(source, destination *viper.Viper) bool {

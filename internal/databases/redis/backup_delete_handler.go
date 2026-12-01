@@ -13,10 +13,8 @@ func HandleBackupDelete(ctx context.Context, folder storage.Folder, backupName s
 	// processing possible LATEST backupName, that's why existence check
 	backup, err := archive.SentinelWithExistenceCheck(ctx, folder, backupName)
 	if err != nil {
-		tracelog.InfoLogger.Printf("Backup %s does not exist, nothing done: %+v", backupName, err)
-		return nil
+		return err
 	}
-
 	if dryRun {
 		tracelog.InfoLogger.Printf("Skipping backup deletion due to dry-run: %+v", backup)
 		return nil

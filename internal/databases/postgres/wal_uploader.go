@@ -9,6 +9,7 @@ import (
 	"github.com/wal-g/tracelog"
 	"github.com/wal-g/wal-g/internal"
 	"github.com/wal-g/wal-g/internal/asm"
+	"github.com/wal-g/wal-g/internal/crypto/openpgp"
 	"github.com/wal-g/wal-g/internal/ioextensions"
 	"github.com/wal-g/wal-g/internal/multistorage"
 	"github.com/wal-g/wal-g/internal/multistorage/policies"
@@ -73,6 +74,11 @@ func (walUploader *WalUploader) FlushFiles(ctx context.Context) {
 }
 
 func PrepareMultiStorageWalUploader(ctx context.Context, folder storage.Folder, targetStorage string) (*WalUploader, error) {
+	return prepareMultiStorageWalUploader(ctx, folder, targetStorage, nil)
+}
+
+func prepareMultiStorageWalUploader(ctx context.Context, folder storage.Folder, targetStorage string,
+	pgpUploadKeys *openpgp.UploadKeyCache) (*WalUploader, error) {
 	folder = multistorage.SetPolicies(folder, policies.TakeFirstStorage)
 	var err error
 	if targetStorage == "" {
@@ -89,6 +95,7 @@ func PrepareMultiStorageWalUploader(ctx context.Context, folder storage.Folder, 
 	if err != nil {
 		return nil, fmt.Errorf("configure base uploader: %w", err)
 	}
+	baseUploader.SetPGPUploadKeyCache(pgpUploadKeys)
 
 	walUploader, err := ConfigureWalUploader(baseUploader)
 	if err != nil {

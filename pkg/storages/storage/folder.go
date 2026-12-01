@@ -67,6 +67,11 @@ type FolderExt interface {
 	ListFolderSegment(ctx context.Context, startAfter *string, endBefore *string) (objects []Object, subFolders []Folder, err error)
 }
 
+func HasCaseSensitiveKeys(folder Folder) bool {
+	f, ok := folder.(interface{ HasCaseSensitiveKeys() bool })
+	return ok && f.HasCaseSensitiveKeys()
+}
+
 type CrossFolderCopier interface {
 	CanCopyFrom(source Folder) bool
 	CopyObjectFrom(ctx context.Context, source Folder, sourcePath, destinationPath string, size int64) error
@@ -105,10 +110,11 @@ func ListFolderRecursivelyWithFilter(
 func prependPaths(objects []Object, folderPrefix string) []Object {
 	relativePathObjects := make([]Object, len(objects))
 	for i, object := range objects {
-		relativePathObjects[i] = NewLocalObject(
+		relativePathObjects[i] = NewLocalObjectWithVersion(
 			path.Join(folderPrefix, object.GetName()),
 			object.GetLastModified(),
 			object.GetSize(),
+			object.GetVersionID(), object.GetAdditionalInfo(),
 		)
 	}
 	return relativePathObjects
@@ -247,7 +253,17 @@ type AllVersionsFolder interface {
 	SetShowAllVersions(show bool)
 }
 
-// TODO: unittests
+type AllVersionsView interface {
+	WithAllVersions() Folder
+}
+
+func WithAllVersions(folder Folder) Folder {
+	if view, ok := folder.(AllVersionsView); ok {
+		return view.WithAllVersions()
+	}
+	return folder
+}
+
 // SetShowAllVersions sets whether to show all versions including deleted objects.
 // If the folder doesn't support this feature, it's a no-op.
 func SetShowAllVersions(folder Folder, show bool) bool {

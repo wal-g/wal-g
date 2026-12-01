@@ -44,10 +44,10 @@ func HandleCopyWithHistory(
 	tracelog.ErrorLogger.FatalOnError(err)
 	to, toConfig, err := internal.StorageAndConfigFromFile(ctx, toConfigFile)
 	tracelog.ErrorLogger.FatalOnError(err)
-	plan, err := buildCopyPlanWaiting(
-		ctx, from.RootFolder(), to.RootFolder(), backupName, withHistory, walWaitTimeout, sleepContext)
-	tracelog.ErrorLogger.FatalOnError(err)
 	options, err := copy.OptionsFromConfigs(fromConfig, toConfig)
+	tracelog.ErrorLogger.FatalOnError(err)
+	plan, err := buildCopyPlanWaiting(
+		ctx, from.RootFolder(), to.RootFolder(), backupName, withHistory, options.StatConcurrency, walWaitTimeout, sleepContext)
 	tracelog.ErrorLogger.FatalOnError(err)
 	options.SkipErrorsFor, err = copy.DisasterCopyPattern(fromConfig, toConfig)
 	tracelog.ErrorLogger.FatalOnError(err)
@@ -68,13 +68,14 @@ func buildCopyPlanWaiting(
 	from, to storage.Folder,
 	backupName string,
 	withHistory bool,
+	statConcurrency int,
 	timeout time.Duration,
 	sleep func(context.Context, time.Duration) error,
 ) (*copy.Plan, error) {
 	deadline := time.Now().Add(timeout)
 	delay := copyWaitInitialDelay
 	for {
-		plan, err := BuildCopyPlan(ctx, from, to, backupName, withHistory)
+		plan, err := BuildCopyPlan(ctx, from, to, backupName, withHistory, statConcurrency)
 		var notPublished notPublishedError
 		if !errors.As(err, &notPublished) {
 			return plan, err
@@ -107,6 +108,8 @@ func sleepContext(ctx context.Context, delay time.Duration) error {
 }
 
 type greenplumCopyState struct {
+	statConcurrency int
+
 	backupState    map[string]uint8
 	backupDepths   map[string]int
 	segmentState   map[string]uint8
@@ -114,7 +117,6 @@ type greenplumCopyState struct {
 	segmentBackups map[string]postgres.Backup
 
 	walFolders    map[string]walFolderIndex
-	filesMetadata map[string]struct{}
 	restorePoints map[string]RestorePointMetadata
 }
 
@@ -128,29 +130,32 @@ func (index walFolderIndex) has(walName string) bool {
 	return ok
 }
 
-func newGreenplumCopyState(ctx context.Context, plan *copy.Plan, withHistory bool) (*greenplumCopyState, error) {
+func newGreenplumCopyState(
+	ctx context.Context, plan *copy.Plan, withHistory bool, statConcurrency int,
+) (*greenplumCopyState, error) {
 	state := &greenplumCopyState{
+		statConcurrency: statConcurrency,
+
 		backupState:    make(map[string]uint8),
 		backupDepths:   make(map[string]int),
 		segmentState:   make(map[string]uint8),
 		segmentDepths:  make(map[string]int),
 		segmentBackups: make(map[string]postgres.Backup),
 		walFolders:     make(map[string]walFolderIndex),
-		filesMetadata:  make(map[string]struct{}),
 	}
-	walDir := strings.TrimSuffix(utility.WalPath, "/")
+	if withHistory {
+		// Only direct restore-point metadata, not backup payloads or segments.
+		if err := plan.InventoryFolder(ctx, utility.BaseBackupPath); err != nil {
+			return nil, err
+		}
+	}
 	restorePointPaths := make([]string, 0)
 	for _, object := range plan.SourceObjects() {
 		name := object.GetName()
-		switch {
-		case withHistory && strings.HasPrefix(name, utility.BaseBackupPath) &&
+		if withHistory && strings.HasPrefix(name, utility.BaseBackupPath) &&
 			!strings.Contains(strings.TrimPrefix(name, utility.BaseBackupPath), "/") &&
-			strings.HasSuffix(name, RestorePointSuffix):
+			strings.HasSuffix(name, RestorePointSuffix) {
 			restorePointPaths = append(restorePointPaths, name)
-		case path.Base(name) == ao.FilesMetadataName || path.Base(name) == pax.FilesMetadataName:
-			state.filesMetadata[name] = struct{}{}
-		case path.Base(path.Dir(name)) == walDir:
-			state.indexWAL(name)
 		}
 	}
 	points, err := fetchRestorePoints(ctx, plan.From, restorePointPaths)
@@ -222,17 +227,15 @@ func BuildCopyPlan(
 	from, to storage.Folder,
 	backupName string,
 	withHistory bool,
+	statConcurrency int,
 ) (*copy.Plan, error) {
-	plan, err := copy.NewPlan(ctx, from, to)
-	if err != nil {
-		return nil, err
-	}
+	plan := copy.NewScopedPlan(from, to)
 	names, err := plan.ResolveBackupNames(ctx, backupName)
 	if err != nil {
 		return nil, err
 	}
 
-	state, err := newGreenplumCopyState(ctx, plan, withHistory)
+	state, err := newGreenplumCopyState(ctx, plan, withHistory, statConcurrency)
 	if err != nil {
 		return nil, err
 	}
@@ -287,10 +290,10 @@ func addGreenplumBackupToPlan(
 		return err
 	}
 	if withHistory {
-		err = addGreenplumRestorePointMetadata(plan, state, &sentinel, selected, endpoint, lastWAL)
+		err = addGreenplumRestorePointMetadata(ctx, plan, state, &sentinel, selected, endpoint, lastWAL)
 	} else {
 		metadataPath := path.Join(utility.BaseBackupPath, RestorePointMetadataFileName(selected.Name))
-		err = plan.AddObject(metadataPath, metadataPath, copy.RecoveryMetadataPhase, false)
+		err = plan.AddSourceObject(ctx, metadataPath, metadataPath, copy.RecoveryMetadataPhase, false)
 	}
 	if err != nil {
 		return err
@@ -323,11 +326,11 @@ func addGreenplumBackupChain(
 	state.backupState[name] = 1
 	depth := 0
 	if sentinel.IncrementFrom != nil {
-		_, _, parentDepth, err := addGreenplumBackupChain(ctx, plan, *sentinel.IncrementFrom, state)
-		if err != nil {
+		// Include each ancestor's own restore point and WAL without extending its history.
+		if err := addGreenplumBackupToPlan(ctx, plan, *sentinel.IncrementFrom, false, state); err != nil {
 			return internal.Backup{}, BackupSentinelDto{}, 0, err
 		}
-		depth = parentDepth + 1
+		depth = state.backupDepths[*sentinel.IncrementFrom] + 1
 	}
 	for _, segment := range sentinel.Segments {
 		if _, err := addGreenplumSegmentChain(ctx, plan, segment.ContentID, segment.BackupName, state); err != nil {
@@ -335,7 +338,7 @@ func addGreenplumBackupChain(
 		}
 	}
 	topSentinel := path.Join(strings.TrimSuffix(utility.BaseBackupPath, "/"), internal.SentinelNameFromBackup(name))
-	if err := plan.AddObject(topSentinel, topSentinel, copy.AggregateCommitPhase, false); err != nil {
+	if err := plan.AddSourceObject(ctx, topSentinel, topSentinel, copy.AggregateCommitPhase, false); err != nil {
 		return internal.Backup{}, BackupSentinelDto{}, 0, err
 	}
 	if err := plan.SetOrder(topSentinel, copy.AggregateCommitPhase, depth); err != nil {
@@ -360,6 +363,8 @@ func addGreenplumSegmentChain(
 	case 2:
 		return state.segmentDepths[key], nil
 	}
+	start := time.Now()
+	var parentElapsed time.Duration
 	basePath := FormatSegmentBackupPath(contentID)
 	backup, err := internal.GetBackupByName(ctx, name, basePath, plan.From)
 	if err != nil {
@@ -373,16 +378,21 @@ func addGreenplumSegmentChain(
 	state.segmentState[key] = 1
 	depth := 0
 	if sentinel.IncrementFrom != nil {
+		parentStart := time.Now()
 		parentDepth, err := addGreenplumSegmentChain(ctx, plan, contentID, *sentinel.IncrementFrom, state)
+		parentElapsed = time.Since(parentStart)
 		if err != nil {
 			return 0, err
 		}
 		depth = parentDepth + 1
 	}
+	if err := plan.InventoryBackup(ctx, basePath, name); err != nil {
+		return 0, err
+	}
 	if err := plan.AddBackupAt(basePath, name, name); err != nil {
 		return 0, err
 	}
-	if err := addGreenplumSegmentSharedFiles(ctx, plan, state, basePath, backup); err != nil {
+	if err := addGreenplumSegmentSharedFiles(ctx, plan, basePath, backup, state.statConcurrency); err != nil {
 		return 0, fmt.Errorf("plan shared files for Greenplum segment %d backup %q: %w", contentID, name, err)
 	}
 	targetSentinel := path.Join(basePath, internal.SentinelNameFromBackup(name))
@@ -392,15 +402,17 @@ func addGreenplumSegmentChain(
 	state.segmentDepths[key] = depth
 	state.segmentBackups[key] = pgBackup
 	state.segmentState[key] = 2
+	tracelog.InfoLogger.Printf("Planned Greenplum segment %d backup %q in %s, excluding its parent backups",
+		contentID, name, time.Since(start)-parentElapsed)
 	return depth, nil
 }
 
 func addGreenplumSegmentSharedFiles(
 	ctx context.Context,
 	plan *copy.Plan,
-	state *greenplumCopyState,
 	basePath string,
 	backup internal.Backup,
+	statConcurrency int,
 ) error {
 	baseBackupsFolder := plan.From.GetSubFolder(basePath)
 	backupTime := internal.BackupTime{BackupName: backup.Name, StorageName: backup.GetStorageName()}
@@ -413,19 +425,30 @@ func addGreenplumSegmentSharedFiles(
 		{storagePath: pax.StoragePath, metadataPath: pax.GetFilesMetadataPath, fetch: pax.FetchReferencedFiles},
 	}
 	for _, shared := range sharedStorages {
-		if _, ok := state.filesMetadata[path.Join(basePath, shared.metadataPath(backup.Name))]; !ok {
-			continue
+		if _, err := plan.FindObject(ctx, path.Join(basePath, shared.metadataPath(backup.Name))); err != nil {
+			var missing storage.ObjectNotFoundError
+			if errors.As(err, &missing) {
+				continue
+			}
+			return err
 		}
+		fetchStart := time.Now()
 		files, err := shared.fetch(ctx, baseBackupsFolder, backupTime)
 		if err != nil {
 			return fmt.Errorf("read %s files metadata: %w", shared.storagePath, err)
 		}
+		fetchElapsed := time.Since(fetchStart)
+		paths := make([]string, 0, len(files))
 		for storagePath := range files {
-			name := path.Join(basePath, shared.storagePath, storagePath)
-			if err := plan.AddObject(name, name, copy.PayloadPhase, false); err != nil {
-				return err
-			}
+			paths = append(paths, path.Join(basePath, shared.storagePath, storagePath))
 		}
+		lookupStart := time.Now()
+		lookups, err := plan.AddSourceObjects(ctx, paths, paths, copy.PayloadPhase, false, statConcurrency)
+		if err != nil {
+			return err
+		}
+		tracelog.InfoLogger.Printf("Planned %d %s files referenced by %q: read metadata in %s, checked %d uncached files in %s",
+			len(files), shared.storagePath, path.Join(basePath, backup.Name), fetchElapsed, lookups, time.Since(lookupStart))
 	}
 	return nil
 }
@@ -505,6 +528,15 @@ func addGreenplumSegmentHistory(
 		pgBackup, ok := state.segmentBackups[segmentBackupKey(segment.ContentID, segment.BackupName)]
 		if !ok {
 			return nil, fmt.Errorf("greenplum segment %d backup %q is not planned", segment.ContentID, segment.BackupName)
+		}
+		walPath := FormatSegmentWalPath(segment.ContentID)
+		if err := plan.InventoryPrefix(ctx, walPath); err != nil {
+			return nil, err
+		}
+		if _, indexed := state.walFolders[strings.TrimSuffix(walPath, "/")]; !indexed {
+			for _, object := range plan.SourceObjectsAt(walPath) {
+				state.indexWAL(object.GetName())
+			}
 		}
 		wal := state.walFolder(segment.ContentID)
 		last, err := greenplumStopWAL(ctx, pgBackup)
@@ -622,6 +654,7 @@ func resolveGreenplumTimeline(
 }
 
 func addGreenplumRestorePointMetadata(
+	ctx context.Context,
 	plan *copy.Plan,
 	state *greenplumCopyState,
 	backup *BackupSentinelDto,
@@ -641,7 +674,7 @@ func addGreenplumRestorePointMetadata(
 			}
 		}
 		metadataPath := path.Join(utility.BaseBackupPath, RestorePointMetadataFileName(name))
-		if err := plan.AddObject(metadataPath, metadataPath, copy.RecoveryMetadataPhase, false); err != nil {
+		if err := plan.AddSourceObject(ctx, metadataPath, metadataPath, copy.RecoveryMetadataPhase, false); err != nil {
 			return err
 		}
 	}

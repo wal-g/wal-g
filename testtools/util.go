@@ -15,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/wal-g/wal-g/internal"
 	"github.com/wal-g/wal-g/internal/databases/postgres"
+	"github.com/wal-g/wal-g/internal/ioextensions"
 	"github.com/wal-g/wal-g/internal/walparser"
 	"github.com/wal-g/wal-g/pkg/storages/memory"
 	"github.com/wal-g/wal-g/pkg/storages/s3"
@@ -46,49 +48,56 @@ func MakeDefaultUploader(uploaderAPI s3.UploaderAPI) *s3.Uploader {
 	return s3.NewUploader(uploaderAPI, "", "", "", "STANDARD", "", -1)
 }
 
-func NewMockUploader(apiMultiErr, apiErr bool) internal.Uploader {
+func NewMockCompressor(t *testing.T) *mocks.MockCompressor {
+	t.Helper()
+	compressor := mocks.NewMockCompressor(gomock.NewController(t))
+	compressor.EXPECT().NewWriter(gomock.Any()).DoAndReturn(func(writer io.Writer) ioextensions.WriteFlushCloser {
+		return &NopCloserWriter{writer}
+	}).AnyTimes()
+	compressor.EXPECT().FileExtension().Return("mock").AnyTimes()
+	return compressor
+}
+
+func newMockS3API(t *testing.T) *mocks.MockAPI {
+	t.Helper()
+	api := mocks.NewMockAPI(gomock.NewController(t))
+	api.EXPECT().HeadObject(gomock.Any(), gomock.Any()).Return(nil, &types.NotFound{}).AnyTimes()
+	return api
+}
+
+func NewMockUploader(t *testing.T, apiMultiErr, apiErr bool) internal.Uploader {
 	s3Uploader := MakeDefaultUploader(NewMockS3Uploader(apiMultiErr, apiErr, nil))
-	apiMock := NewMockS3Client(false, true)
 	config := &s3.Config{
 		Bucket: "bucket/",
 	}
 	return internal.NewRegularUploader(
-		&MockCompressor{},
-		s3.NewFolder(apiMock, s3Uploader, "server/", config),
+		NewMockCompressor(t),
+		s3.NewFolder(newMockS3API(t), s3Uploader, "server/", config),
 	)
 }
 
-func NewStoringMockUploader(storage *memory.KVS) internal.Uploader {
+func NewStoringMockUploader(t *testing.T, storage *memory.KVS) internal.Uploader {
 	return internal.NewRegularUploader(
-		&MockCompressor{},
+		NewMockCompressor(t),
 		memory.NewFolder("in_memory/", storage),
 	)
 }
 
-func NewMockWalUploader(apiMultiErr, apiErr bool) *postgres.WalUploader {
-	s3Uploader := MakeDefaultUploader(NewMockS3Uploader(apiMultiErr, apiErr, nil))
-	apiMock := NewMockS3Client(false, true)
-	config := &s3.Config{
-		Bucket: "bucket/",
-	}
-	upl := internal.NewRegularUploader(
-		&MockCompressor{},
-		s3.NewFolder(apiMock, s3Uploader, "server/", config),
-	)
+func NewMockWalUploader(t *testing.T, apiMultiErr, apiErr bool) *postgres.WalUploader {
 	return postgres.NewWalUploader(
-		upl,
+		NewMockUploader(t, apiMultiErr, apiErr),
 		nil,
 	)
 }
 
-func CreateMockStorageWalUploader() internal.Uploader {
+func CreateMockStorageWalUploader(t *testing.T) internal.Uploader {
 	var folder = MakeDefaultInMemoryStorageFolder()
-	return internal.NewRegularUploader(&MockCompressor{}, folder.GetSubFolder(utility.WalPath))
+	return internal.NewRegularUploader(NewMockCompressor(t), folder.GetSubFolder(utility.WalPath))
 }
 
-func NewMockWalDirUploader(apiMultiErr, apiErr bool) *postgres.WalUploader {
+func NewMockWalDirUploader(t *testing.T, apiMultiErr, apiErr bool) *postgres.WalUploader {
 	return postgres.NewWalUploader(
-		CreateMockStorageWalUploader(),
+		CreateMockStorageWalUploader(t),
 		nil,
 	)
 }
@@ -243,7 +252,7 @@ func CreateMockStorageFolderWithPermanentBackups(t *testing.T) storage.Folder {
 			"finish_lsn":   33554433, // logSegNo = 2
 			"is_permanent": true,
 		},
-		"base_000000010000000000000006_D_000000010000000000000004": emptyData,
+		"base_000000010000000000000006_D_000000010000000000000004": map[string]interface{}{"start_lsn": 33554434, "finish_lsn": 50331648, "is_permanent": false},
 	}
 	walNames := map[string]interface{}{
 		"000000010000000000000001": emptyData,
@@ -251,8 +260,8 @@ func CreateMockStorageFolderWithPermanentBackups(t *testing.T) storage.Folder {
 		"000000010000000000000003": emptyData,
 	}
 	for backupName := range backupNames {
-		// empty sentinel
-		empty, err := json.Marshal(&emptyData)
+		meta := backupNames[backupName].(map[string]interface{})
+		empty, err := json.Marshal(map[string]interface{}{"LSN": meta["start_lsn"], "FinishLSN": meta["finish_lsn"]})
 		assert.NoError(t, err)
 		sentinelString := string(empty)
 		err = baseBackupFolder.PutObject(t.Context(), backupName+utility.SentinelSuffix, strings.NewReader(sentinelString))

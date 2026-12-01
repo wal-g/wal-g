@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"bytes"
 	"context"
 	"io"
 
@@ -40,8 +41,39 @@ func (lf *LimitedFolder) PutObject(ctx context.Context, name string, content io.
 	return lf.Folder.PutObject(ctx, name, limitedReader)
 }
 
+func (lf *LimitedFolder) SupportsCreateObject() bool {
+	return storage.SupportsCreateObject(lf.Folder)
+}
+
+func (lf *LimitedFolder) HasCaseSensitiveKeys() bool {
+	return storage.HasCaseSensitiveKeys(lf.Folder)
+}
+
+func (lf *LimitedFolder) CreateObject(ctx context.Context, name string, content []byte) error {
+	// Reservations are small buffered objects. Account for their bytes before
+	// delegating the indivisible conditional write to the underlying storage.
+	_, err := io.Copy(io.Discard, limiters.NewReader(ctx, bytes.NewReader(content), lf.limiter))
+	if err != nil {
+		return err
+	}
+	return storage.CreateObject(ctx, lf.Folder, name, content)
+}
+
 // SetShowAllVersions delegates the "show all versions" toggle to the underlying folder (if supported).
 // This is used by storage tools (e.g. `wal-g st ls --all-versions`) and must work even when the folder is wrapped.
 func (lf *LimitedFolder) SetShowAllVersions(show bool) {
 	storage.SetShowAllVersions(lf.Folder, show)
+}
+
+func (lf *LimitedFolder) WithAllVersions() storage.Folder {
+	return NewLimitedFolder(storage.WithAllVersions(lf.Folder), lf.limiter)
+}
+
+// CheckReadAccess delegates to the underlying folder so that its bounded probe is not hidden by the wrapper.
+func (lf *LimitedFolder) CheckReadAccess(ctx context.Context) error {
+	return storage.CheckReadAccess(ctx, lf.Folder)
+}
+
+func (lf *LimitedFolder) WalkObjects(ctx context.Context, visit func(storage.Object) error) error {
+	return storage.WalkObjects(ctx, lf.Folder, visit)
 }

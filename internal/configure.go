@@ -29,7 +29,6 @@ import (
 	"github.com/wal-g/wal-g/internal/limiters"
 	"github.com/wal-g/wal-g/internal/multistorage"
 	"github.com/wal-g/wal-g/internal/multistorage/stats/cache"
-	"github.com/wal-g/wal-g/pkg/storages/s3"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
 	"github.com/wal-g/wal-g/utility"
 	"golang.org/x/time/rate"
@@ -63,6 +62,20 @@ func newUnconfiguredStorageError(storagePrefixVariants []string) UnconfiguredSto
 }
 
 func (err UnconfiguredStorageError) Error() string {
+	return fmt.Sprintf(tracelog.GetErrorFormatter(), err.error)
+}
+
+type StorageNotCompiledError struct {
+	error
+}
+
+func newStorageNotCompiledError(s knownStorage) StorageNotCompiledError {
+	return StorageNotCompiledError{
+		errors.Errorf("WALG_%s is set, but this WAL-G binary was built without %s storage support "+
+			"(rebuild with build tag %s)", s.prefixSettingKey(), s.storageType, s.buildTag)}
+}
+
+func (err StorageNotCompiledError) Error() string {
 	return fmt.Sprintf(tracelog.GetErrorFormatter(), err.error)
 }
 
@@ -187,15 +200,20 @@ func configureStorageForSpecificConfig(
 
 		settings := adapter.loadSettings(config)
 		configure := adapter.configure
-		// Never alter primary discovery, even when failover storages are configured.
-		if adapter.storageType == "S3" && isFailover {
-			configure = s3.ConfigureStorageWithFailover
+		if isFailover && adapter.configureFailover != nil {
+			configure = adapter.configureFailover
 		}
 		st, err := configure(ctx, prefix, settings, rootWraps...)
 		if err != nil {
 			return nil, fmt.Errorf("configure storage with prefix %q: %w", prefix, err)
 		}
 		return st, nil
+	}
+	notCompiled, ok := findNotCompiledStorage(func(key string) (string, bool) {
+		return conf.GetWaleCompatibleSettingFrom(key, config)
+	})
+	if ok {
+		return nil, newStorageNotCompiledError(notCompiled)
 	}
 	return nil, newUnconfiguredStorageError(skippedPrefixes)
 }
@@ -627,6 +645,9 @@ func ConfigureFailoverStorages(ctx context.Context) (failovers map[string]storag
 
 func AssertRequiredSettingsSet() error {
 	if !isAnyStorageSet() {
+		if notCompiled, ok := findNotCompiledStorage(conf.GetWaleCompatibleSetting); ok {
+			return newStorageNotCompiledError(notCompiled)
+		}
 		return errors.New("Failed to find any configured storage")
 	}
 

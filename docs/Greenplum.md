@@ -68,6 +68,10 @@ Usage
 
 ### ``backup-push``
 
+On S3 and filesystem storage, segment backups automatically use
+[backup name reservations](PostgreSQL.md#backup-name-reservation).
+Names are reserved separately for each segment.
+
 After the successful configuration, use the `backup-push` command from the coordinator host to create a new backup.  
 
 ```bash
@@ -131,6 +135,15 @@ Copies a cluster backup, every coordinator/segment backup chain, and the WAL req
 ```bash
 wal-g copy --from=config_from.yaml --to=config_to.yaml --backup-name=LATEST
 ```
+
+Planning lists only the selected backup payload prefixes and their segment WAL
+directories, not the entire storage. Shared AO/PAX objects are looked up by keys
+from the selected manifests. Destination checks use bounded concurrent HEAD/stat
+requests for planned objects, without listing the destination.
+`WALG_COPY_STAT_CONCURRENCY` (default 4) limits these requests and the shared
+AO/PAX lookups.
+WAL directories can still be large: this does not yet remove WAL/history
+enumeration or bound the in-memory plan independently of the selected data.
 
 `--with-history` extends every coordinator/segment WAL stream through the LSN recorded by the newest cluster-wide restore point. WAL-G publishes restore-point metadata only after all referenced streams are present. Repeating the command later adds newly archived WAL and restore points while skipping immutable objects already present at the destination with the same path and size.
 

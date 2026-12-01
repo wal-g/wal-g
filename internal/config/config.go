@@ -62,6 +62,7 @@ const (
 	LogLevelSetting               = "WALG_LOG_LEVEL"
 	LogDestinationSetting         = "WALG_LOG_DESTINATION"
 	TarSizeThresholdSetting       = "WALG_TAR_SIZE_THRESHOLD"
+	BackupFilePartSize            = "WALG_BACKUP_FILE_PART_SIZE"
 	TarDisableFsyncSetting        = "WALG_TAR_DISABLE_FSYNC"
 	CseKmsIDSetting               = "WALG_CSE_KMS_ID"
 	CseKmsRegionSetting           = "WALG_CSE_KMS_REGION"
@@ -99,6 +100,7 @@ const (
 	PgWalPageSize           = "WALG_PG_WAL_PAGE_SIZE"
 	PgBlockSize             = "WALG_PG_BLOCK_SIZE"
 	TotalBgUploadedLimit    = "TOTAL_BG_UPLOADED_LIMIT"
+	PgWalFullScanInterval   = "WALG_PG_WAL_FULL_SCAN_INTERVAL"
 	NameStreamCreateCmd     = "WALG_STREAM_CREATE_COMMAND"
 	NameStreamRestoreCmd    = "WALG_STREAM_RESTORE_COMMAND"
 	MaxDelayedSegmentsCount = "WALG_INTEGRITY_MAX_DELAYED_WALS"
@@ -260,6 +262,8 @@ const (
 
 	ForceWalDetal          = "WALG_FORCE_WAL_DELTA"
 	ServerSideCopyFallback = "WALG_SERVER_SIDE_COPY_FALLBACK"
+	CopyConcurrency        = "WALG_COPY_CONCURRENCY"
+	CopyStatConcurrency    = "WALG_COPY_STAT_CONCURRENCY"
 	DisasterCopy           = "WALG_DISASTER_COPY"
 	DisasterCopySkipFiles  = "WALG_DISASTER_COPY_SKIP_ERRORS_FOR_FILES"
 )
@@ -282,6 +286,7 @@ var (
 		TarSizeThresholdSetting:      "1073741823", // (1 << 30) - 1
 		TarDisableFsyncSetting:       "false",
 		TotalBgUploadedLimit:         "32",
+		PgWalFullScanInterval:        "5s",
 		UseReverseUnpackSetting:      "false",
 		SkipRedundantTarsSetting:     "false",
 		VerifyPageChecksumsSetting:   "false",
@@ -300,6 +305,8 @@ var (
 		DirectIOBlockCountSetting:    "32",
 		LogLevelSetting:              "NORMAL",
 		ServerSideCopyFallback:       "true",
+		CopyConcurrency:              "8",
+		CopyStatConcurrency:          "4",
 		DisasterCopy:                 "false",
 	}
 
@@ -394,6 +401,7 @@ var (
 		LogLevelSetting:               true,
 		LogDestinationSetting:         true,
 		TarSizeThresholdSetting:       true,
+		BackupFilePartSize:            true,
 		TarDisableFsyncSetting:        true,
 		"WALG_" + GpgKeyIDSetting:     true,
 		"WALE_" + GpgKeyIDSetting:     true,
@@ -412,6 +420,7 @@ var (
 		LibsodiumKeyPathSetting:       true,
 		LibsodiumKeyTransform:         true,
 		TotalBgUploadedLimit:          true,
+		PgWalFullScanInterval:         true,
 		NameStreamCreateCmd:           true,
 		NameStreamRestoreCmd:          true,
 		UseReverseUnpackSetting:       true,
@@ -431,6 +440,8 @@ var (
 		StatsdAddressSetting:          true,
 		StatsdExtraTagsSetting:        true,
 		ServerSideCopyFallback:        true,
+		CopyConcurrency:               true,
+		CopyStatConcurrency:           true,
 		DisasterCopy:                  true,
 		DisasterCopySkipFiles:         true,
 
@@ -478,6 +489,7 @@ var (
 		"WALG_S3_RANGE_MAX_RETRIES":       true,
 		"WALG_S3_MAX_RETRIES":             true,
 		"WALG_S3_RESPONSE_HEADER_TIMEOUT": true,
+		"WALG_S3_MAX_IDLE_CONNS_PER_HOST": true,
 
 		// Azure
 		"WALG_AZ_PREFIX":         true,
@@ -787,19 +799,22 @@ func GetWaleCompatibleSettingFrom(key string, config *viper.Viper) (value string
 func ConfigureLogging() error {
 	var logFile *os.File
 	logLevel := CommonDefaultConfigValues[LogLevelSetting]
-	var err error
 
 	if viper.IsSet(LogLevelSetting) {
 		logLevel = viper.GetString(LogLevelSetting)
 	}
 
-	if viper.IsSet(LogDestinationSetting) && viper.GetString(LogDestinationSetting) != "stderr" {
-		logFileName := viper.GetString(LogDestinationSetting)
-		logFile, err = os.OpenFile(logFileName, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0644)
+	logDestination := viper.GetString(LogDestinationSetting)
+	switch {
+	case logDestination == "stdout":
+		logFile = os.Stdout
+	case logDestination != "" && logDestination != "stderr":
+		var err error
+		logFile, err = os.OpenFile(logDestination, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0644)
 		if err != nil {
 			return fmt.Errorf("could not open log file: %s", err)
 		}
-	} else {
+	default:
 		logFile = os.Stderr
 	}
 
@@ -810,7 +825,7 @@ func ConfigureLogging() error {
 	if logging.LogFile != nil {
 		_ = logging.LogFile.Close()
 	}
-	if logFile != os.Stderr {
+	if logFile != os.Stderr && logFile != os.Stdout {
 		logging.LogFile = logFile
 	}
 	return nil

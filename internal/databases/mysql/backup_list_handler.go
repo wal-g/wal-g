@@ -118,6 +118,7 @@ func HandleDetailedBackupList(ctx context.Context, folder storage.Folder, pretty
 	backupTimes, err := internal.GetBackups(ctx, folder)
 	err = internal.FilterOutNoBackupFoundError(err, json)
 	tracelog.ErrorLogger.FatalfOnError("Failed to fetch list of backups in storage: %s", err)
+	Backups(backupTimes)
 
 	backupDetails := make([]BackupDetail, 0, len(backupTimes))
 	for _, backupTime := range backupTimes {

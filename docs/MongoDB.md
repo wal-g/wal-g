@@ -26,6 +26,14 @@ Use the fast backup cursor retry strategy for checkpoint conflicts during `binar
 When enabled, WAL-G makes five retries with delays of 0, 100ms, 250ms, 500ms, and 1s.
 Default: `false`.
 
+* `WALG_BACKUP_FILE_PART_SIZE`
+
+Maximum uncompressed part size in bytes for `collection-*.wt` and `index-*.wt`
+files in binary backups. Default: `0` (disabled).
+For example, `WALG_BACKUP_FILE_PART_SIZE=67108864` splits files larger than 64 MiB
+into separate archives. Restore detects file parts automatically; the setting is
+only needed when creating a backup. Shared with Redis/Valkey.
+
 * `MONGODB_RESTORE_DISABLE_HOST_RESETUP`
 
 Do not perform any MongoDB reconfiguration steps during `binary-backup-fetch`. Usefull when one might want just to restore original host state.
@@ -238,19 +246,28 @@ Note: archiving works only on primary, but you can run it on any replicaset node
 
 Fetches oplog archives from storage and applies to mongodb instance (`MONGODB_URI`)
 
-User should specify SINCE and UNTIL boundaries (format: `timestamp.inc`, eg `1593554809.32`). Both of them should exist in storage.
-SINCE is included and UNTIL is NOT.
+Specify SINCE and UNTIL in `timestamp.inc` format, for example `1593554809.32`.
+If the resolved timestamps are equal, `oplog-replay` exits with status 0 without applying any operations.
+For a nonempty interval, both boundaries must exist in storage. Replay includes SINCE and excludes UNTIL.
 
 ```bash
 wal-g oplog-replay 1593554109.1 1593559109.1
 ```
 
-During replay, WAL-G runs `fsync` periodically and remembers the last durable oplog timestamp in memory. The interval is
-configured with `OPLOG_REPLAY_FSYNC_INTERVAL` and defaults to `10m`.
+During replay, WAL-G creates durable checkpoints periodically and remembers the last checkpointed oplog timestamp in memory.
+The interval is configured with `OPLOG_REPLAY_FSYNC_INTERVAL` and defaults to `10m`. A regular replay checkpoint runs
+`fsync`. A catch-up replay checkpoint also records the last applied optime in the local oplog, updates `replset.minvalid`,
+clears `replset.oplogTruncateAfterPoint`, and then runs `fsync`. This leaves MongoDB consistent through that checkpoint if
+replay is stopped before reaching the requested end timestamp.
 
 When `binary-backup-fetch` replays PITR data using its temporary `mongod`, WAL-G restarts that process after an unexpected
 exit and resumes after the last durable timestamp. `OPLOG_REPLAY_MAX_MONGOD_RESTARTS` limits consecutive restarts without
 durable progress and defaults to `5`.
+
+Before a managed catch-up replay, WAL-G starts `mongod` once with `recoverFromOplogAsStandalone`,
+`startupRecoveryForRestore`, and `takeUnstableCheckpointOnShutdown`, using the supplied minimal config. This applies the
+existing local oplog, permits recovery to resume from an unstable checkpoint, and checkpoints on shutdown before WAL-G
+starts applying archived oplog entries.
 
 Recovery has at-least-once semantics: MongoDB may have persisted some operations after the last completed `fsync`, so an
 automatic restart can apply those operations again.

@@ -23,6 +23,7 @@ const (
 	secretAccessKeySetting            = "AWS_SECRET_ACCESS_KEY"
 	secretKeySetting                  = "AWS_SECRET_KEY"
 	sessionTokenSetting               = "AWS_SESSION_TOKEN"
+	sharedConfigFileSetting           = "AWS_CONFIG_FILE"
 	sessionNameSetting                = "AWS_ROLE_SESSION_NAME"
 	roleARNSetting                    = "AWS_ROLE_ARN"
 	dualStackSetting                  = "AWS_DUAL_STACK"
@@ -53,6 +54,7 @@ const (
 	disable100ContinueSetting      = "S3_DISABLE_100_CONTINUE"
 	enableVersioningSetting        = "S3_ENABLE_VERSIONING"
 	deleteBatchSizeSetting         = "S3_DELETE_BATCH_SIZE"
+	maxIdleConnsPerHostSetting     = "S3_MAX_IDLE_CONNS_PER_HOST"
 )
 
 var SettingList = []string{
@@ -69,6 +71,7 @@ var SettingList = []string{
 	secretAccessKeySetting,
 	secretKeySetting,
 	sessionTokenSetting,
+	sharedConfigFileSetting,
 	sessionNameSetting,
 	roleARNSetting,
 	dualStackSetting,
@@ -95,6 +98,7 @@ var SettingList = []string{
 	disable100ContinueSetting,
 	enableVersioningSetting,
 	deleteBatchSizeSetting,
+	maxIdleConnsPerHostSetting,
 }
 
 const (
@@ -113,6 +117,7 @@ const (
 	defaultDisabledRetentionPeriod = -1
 	defaultDisable100Continue      = false
 	defaultDeleteBatchSize         = 1000
+	defaultMaxIdleConnsPerHost     = 256
 )
 
 func ConfigureStorage(
@@ -219,6 +224,14 @@ func configureStorage(
 		return nil, err
 	}
 
+	maxIdleConnsPerHost, err := setting.IntOptional(settings, maxIdleConnsPerHostSetting, defaultMaxIdleConnsPerHost)
+	if err != nil {
+		return nil, err
+	}
+	if maxIdleConnsPerHost <= 0 {
+		return nil, fmt.Errorf("%s must be positive", maxIdleConnsPerHostSetting)
+	}
+
 	config := &Config{
 		Secrets: &Secrets{
 			SecretKey: strings.TrimSpace(setting.FirstDefined(settings, secretAccessKeySetting, secretKeySetting)),
@@ -233,6 +246,7 @@ func configureStorage(
 		RootPath:                   rootPath,
 		AccessKey:                  strings.TrimSpace(setting.FirstDefined(settings, accessKeyIDSetting, accessKeySetting)),
 		SessionToken:               settings[sessionTokenSetting],
+		SharedConfigFile:           settings[sharedConfigFileSetting],
 		RoleARN:                    settings[roleARNSetting],
 		DualStack:                  dualStack,
 		SessionName:                settings[sessionNameSetting],
@@ -265,6 +279,7 @@ func configureStorage(
 		Disable100Continue:      disable100Continue,
 		EnableVersioning:        settings[enableVersioningSetting],
 		DeleteBatchSize:         deleteBatchSize,
+		MaxIdleConnsPerHost:     maxIdleConnsPerHost,
 	}
 
 	st, err := NewStorage(ctx, config, rootWraps...)

@@ -2,6 +2,8 @@
 
 WAL-G can store backups in S3, Google Cloud Storage, Azure, Alicloud, Swift, remote host (via SSH) or local file system. 
 
+Binaries include every storage by default. To build WAL-G with only some storages, see [Selecting storages](README.md#selecting-storages).
+
 S3
 -----------
 
@@ -22,6 +24,10 @@ Set this variable along with `AWS_ROLE_SESSION_NAME` if you are using [AWS IAM](
 * `AWS_ROLE_SESSION_NAME`
 
 Specifies the name to attach to the role session. Useful only when `AWS_ROLE_ARN` is set.
+
+* `AWS_CONFIG_FILE`
+
+Path to the AWS shared config file, `~/.aws/config` by default. Can be set in individual storage configs, for example to use different `credential_process` settings in the `--from` and `--to` configs of `wal-g copy`. `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, including values inherited from the main config or environment, take precedence over credentials from this file.
 
 * `AWS_REGION`
 (e.g. `us-west-2`)
@@ -99,7 +105,11 @@ Limits additional attempts for each S3 request. Default is 15 (at most 16 total 
 
 * `WALG_S3_RESPONSE_HEADER_TIMEOUT`
 
-Sets the timeout for waiting for response headers from S3 in seconds. Default is 0 (no timeout).
+Sets the timeout for waiting for response headers from S3 in seconds. Default is 0 (no timeout). Go starts this timer only after the entire request, including its body, has been written. It bounds waiting for response headers, not a stalled upload, response-body read, or the whole WAL-G operation across retries.
+
+* `WALG_S3_MAX_IDLE_CONNS_PER_HOST`
+
+Limits the number of idle keep-alive connections that WAL-G keeps for reuse for each S3 host (for each node address with `S3_ENDPOINT_SOURCE`). Default is 256; the value must be a positive integer. WAL-G does not open connections in advance: when more connections become idle than the limit allows, the extra connections are closed, and later requests open new TCP and TLS connections. Idle connections are closed after 90 seconds. Each storage, including each failover storage, has its own connection pool, and its total idle connection limit is raised to at least this value.
 
 * `S3_MIN_THROTTLING_RETRY_DELAY`
 
@@ -132,7 +142,19 @@ By default wal-g validates s3 credentials before work. If you want to disable va
 
 * `S3_ENABLE_VERSIONING`
 
-By default, WAL-G checks whether versioning is enabled on the bucket. When the user already knows the bucket’s versioning state, this setting allows them to specify `enabled` or `disabled`, avoiding an unnecessary round trip to the server.
+By default, WAL-G detects whether bucket versioning is enabled. Set `enabled` or
+`disabled` to override detection; this does not change the bucket's S3 configuration.
+
+With versioning enabled, `wal-g delete --confirm ...` permanently removes all
+versions (including noncurrent versions) and delete markers of the objects selected
+for deletion, rather than just adding delete markers. No S3 lifecycle rule is needed
+to clean up those versions. Version-aware deletion is supported since v3.0.7.
+
+Autodetection requires `s3:GetBucketVersioning`; listing and deleting versions require
+`s3:ListBucketVersions` and `s3:DeleteObjectVersion`, in addition to the usual permissions.
+If autodetection is not permitted, set `S3_ENABLE_VERSIONING=enabled` explicitly.
+Setting `disabled` on a versioned bucket leaves noncurrent versions for lifecycle rules
+or manual cleanup. S3 Object Lock retention still applies.
 
 * `S3_DELETE_BATCH_SIZE`
 

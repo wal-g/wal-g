@@ -37,10 +37,14 @@ const (
 	delete every backup only if there is no permanent backups
   everything FORCE          delete every backup include permanents`
 
+	//nolint:lll
 	DeleteTargetExamples = `  target base_0000000100000000000000C4	delete base backup by name
   target --target-user-data "{ \"x\": [3], \"y\": 4 }"	delete backup specified by user data
-  target base_0000000100000000000000C9_D_0000000100000000000000C4	delete delta backup and all dependant delta backups 
-  target FIND_FULL base_0000000100000000000000C9_D_0000000100000000000000C4	delete delta backup and all delta backups with the same base backup` //nolint:lll
+  target base_0000000100000000000000C9_D_0000000100000000000000C4	delete delta backup and all dependant delta backups
+  target FIND_FULL base_0000000100000000000000C9_D_0000000100000000000000C4	delete delta backup and all delta backups with the same base backup
+
+Backups named by this command are deleted even if permanent; permanence only
+protects backups from retention-based deletion by the other delete modes.`
 
 	DeleteEverythingUsageExample = "everything [FORCE]"
 	DeleteRetainUsageExample     = "retain [FULL|FIND_FULL] backup_count"
@@ -78,6 +82,14 @@ func IsPermanentFunc(isPermanent func(storage.Object) bool) DeleteHandlerOption 
 	}
 }
 
+// SkipFolderFunc excludes subtrees from ordinary cleanup before listing them.
+// Paths are relative to the listing root. DeleteEverything ignores this option.
+func SkipFolderFunc(skipFolder func(string) bool) DeleteHandlerOption {
+	return func(h *DeleteHandler) {
+		h.skipFolder = skipFolder
+	}
+}
+
 func NewDeleteHandler(
 	folder storage.Folder,
 	backups []BackupObject,
@@ -110,6 +122,16 @@ type DeleteHandler struct {
 	greater func(object1, object2 storage.Object) bool
 
 	isPermanent func(object storage.Object) bool
+	skipFolder  func(name string) bool
+}
+
+func (h *DeleteHandler) filterFolders(selector func(string) bool) func(string) bool {
+	if h.skipFolder == nil {
+		return selector
+	}
+	return func(name string) bool {
+		return !h.skipFolder(name) && selector(name)
+	}
 }
 
 func (h *DeleteHandler) HandleDeleteBefore(ctx context.Context, args []string, confirmed bool) {
@@ -169,7 +191,7 @@ func (h *DeleteHandler) HandleDeleteTarget(ctx context.Context, targetSelector B
 	}
 
 	folderFilter := func(name string) bool { return true }
-	err = h.DeleteTarget(ctx, target, confirmed, findFull, folderFilter)
+	err = h.DeleteTargetCopies(ctx, target, confirmed, findFull, folderFilter)
 	tracelog.ErrorLogger.FatalOnError(err)
 
 	return target
@@ -191,7 +213,6 @@ func (h *DeleteHandler) HandleDeleteEverything(ctx context.Context, args []strin
 	h.DeleteEverything(ctx, confirmed)
 }
 
-// TODO: unit tests
 func (h *DeleteHandler) FindTargetBefore(beforeStr string, modifier int) (BackupObject, error) {
 	timeLine, err := time.Parse(time.RFC3339, beforeStr)
 	if err == nil {
@@ -209,7 +230,6 @@ func (h *DeleteHandler) FindTargetBeforeName(name string, modifier int) (BackupO
 	return findTarget(h.backups, h.greater, choiceFunc)
 }
 
-// TODO: unit tests
 func (h *DeleteHandler) FindTargetBeforeTime(timeLine time.Time, modifier int) (BackupObject, error) {
 	potentialTarget, err := findTarget(h.backups, h.less, func(object BackupObject) bool {
 		backupTime := object.GetBackupTime()
@@ -383,7 +403,7 @@ func (h *DeleteHandler) DeleteBeforeTargetWhere(
 
 	return DeleteObjectsWhere(ctx, h.Folder, confirmed, func(object storage.Object) bool {
 		return objSelector(object) && h.less(object, target) && !h.isPermanent(object)
-	}, folderFilter)
+	}, h.filterFolders(folderFilter))
 }
 
 func (h *DeleteHandler) DeleteWhere(
@@ -396,33 +416,122 @@ func (h *DeleteHandler) DeleteWhere(
 
 	return DeleteObjectsWhere(ctx, h.Folder, confirmed, func(object storage.Object) bool {
 		return objSelector(object) && !h.isPermanent(object)
-	}, folderFilter)
+	}, h.filterFolders(folderFilter))
 }
 
 func (h *DeleteHandler) DeleteTarget(ctx context.Context, target BackupObject, confirmed, findFull bool,
 	folderFilter func(name string) bool) error {
-	var backupsToDelete []BackupObject
-	if findFull {
-		// delete all backups with the same base backup as the target
-		backupsToDelete = h.findRelatedBackups(target)
-	} else {
-		// delete all dependant backups
-		backupsToDelete = h.findDependantBackups(target)
-	}
-	tracelog.DebugLogger.Printf("backupsToDelete: %v", backupsToDelete)
+	return h.deleteTargets(ctx, []BackupObject{target}, confirmed, findFull, folderFilter)
+}
 
-	backupNamesToDelete := make(map[string]bool)
-	for _, bTarget := range backupsToDelete {
-		if h.isPermanent(bTarget) {
-			tracelog.ErrorLogger.Fatalf("Unable to delete permanent backup %s\n", bTarget.GetName())
+func (h *DeleteHandler) TargetCopies(target BackupObject) []BackupObject {
+	targets := []BackupObject{target}
+	for _, backup := range h.backups {
+		if backup.GetBackupName() == target.GetBackupName() && backup.GetStorage() != target.GetStorage() {
+			targets = append(targets, backup)
 		}
-		backupNamesToDelete[bTarget.GetBackupName()] = true
 	}
+	return targets
+}
 
-	return DeleteObjectsWhere(ctx, h.Folder.GetSubFolder(utility.BaseBackupPath),
-		confirmed, func(object storage.Object) bool {
-			return backupNamesToDelete[utility.StripLeftmostBackupName(object.GetName())] && !h.isPermanent(object)
-		}, folderFilter)
+func (h *DeleteHandler) DeleteTargetCopies(ctx context.Context, target BackupObject, confirmed, findFull bool,
+	folderFilter func(string) bool) error {
+	return h.deleteTargets(ctx, h.TargetCopies(target), confirmed, findFull, folderFilter)
+}
+
+type targetDeletion struct {
+	folder      storage.Folder
+	storageName string
+	backupNames map[string]bool
+}
+
+type TargetDeletionPlan struct {
+	Backups      []BackupObject
+	handler      *DeleteHandler
+	destinations []targetDeletion
+	folderFilter func(string) bool
+}
+
+func (h *DeleteHandler) PrepareDeleteTargets(ctx context.Context, targets []BackupObject, findFull bool,
+	folderFilter func(string) bool) (*TargetDeletionPlan, error) {
+	if err := ValidateBackupDependencies(h.backups); err != nil {
+		return nil, err
+	}
+	plan := &TargetDeletionPlan{handler: h, folderFilter: folderFilter}
+	indexes := map[string]int{}
+	for _, target := range targets {
+		destination := target.GetStorage()
+		index, exists := indexes[destination]
+		if !exists {
+			folder, err := multistorage.UseSpecificStorage(ctx, destination, h.Folder)
+			if err != nil {
+				return nil, err
+			}
+			index = len(plan.destinations)
+			indexes[destination] = index
+			plan.destinations = append(plan.destinations, targetDeletion{
+				folder.GetSubFolder(utility.BaseBackupPath), destination, map[string]bool{},
+			})
+		}
+		var backups []BackupObject
+		if findFull {
+			backups = h.findRelatedBackups(target)
+		} else {
+			backups = h.findDependantBackups(target)
+		}
+		for _, backup := range backups {
+			names := plan.destinations[index].backupNames
+			if !names[backup.GetBackupName()] {
+				names[backup.GetBackupName()] = true
+				plan.Backups = append(plan.Backups, backup)
+			}
+		}
+	}
+	return plan, nil
+}
+
+func (p *TargetDeletionPlan) Execute(ctx context.Context, confirmed bool) error {
+	for _, destination := range p.destinations {
+		err := DeleteObjectsWhere(ctx, destination.folder, confirmed, func(object storage.Object) bool {
+			return multistorage.GetStorage(object) == destination.storageName &&
+				destination.backupNames[utility.StripLeftmostBackupName(object.GetName())]
+		}, p.handler.filterFolders(p.folderFilter))
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *DeleteHandler) deleteTargets(ctx context.Context, targets []BackupObject, confirmed, findFull bool,
+	folderFilter func(string) bool) error {
+	plan, err := h.PrepareDeleteTargets(ctx, targets, findFull, folderFilter)
+	if err != nil {
+		return err
+	}
+	return plan.Execute(ctx, confirmed)
+}
+
+func (h *DeleteHandler) TargetBackupNames(target BackupObject, findFull bool) []string {
+	backups := h.findDependantBackups(target)
+	if findFull {
+		backups = h.findRelatedBackups(target)
+	}
+	result := make([]string, 0, len(backups))
+	for _, b := range backups {
+		result = append(result, b.GetBackupName())
+	}
+	return result
+}
+
+func (h *DeleteHandler) BackupNamesBefore(target BackupObject, storageName string) []string {
+	var result []string
+	for _, b := range h.backups {
+		if b.GetStorage() == storageName && h.less(b, target) && !h.isPermanent(deletionBackupObject{b}) {
+			result = append(result, b.GetBackupName())
+		}
+	}
+	return result
 }
 
 // TODO: unit tests
@@ -451,7 +560,7 @@ func (h *DeleteHandler) findRelatedBackups(target BackupObject) []BackupObject {
 	}
 
 	for _, backup := range h.backups {
-		if related(target, backup) {
+		if backup.GetStorage() == target.GetStorage() && related(target, backup) {
 			relatedBackups = append(relatedBackups, backup)
 		}
 	}
@@ -467,6 +576,9 @@ func (h *DeleteHandler) findDependantBackups(target BackupObject) []BackupObject
 
 	incrementsByBackup := make(map[string][]BackupObject)
 	for _, backup := range h.backups {
+		if backup.GetStorage() != target.GetStorage() {
+			continue
+		}
 		if !backup.IsFullBackup() {
 			incrementFrom := backup.GetIncrementFromName()
 			incrementsByBackup[incrementFrom] = append(incrementsByBackup[incrementFrom], backup)
@@ -474,9 +586,14 @@ func (h *DeleteHandler) findDependantBackups(target BackupObject) []BackupObject
 	}
 
 	queue := []BackupObject{target}
+	visited := map[string]bool{}
 	var curr BackupObject
 	for len(queue) > 0 {
 		curr, queue = queue[0], queue[1:]
+		if visited[curr.GetBackupName()] {
+			continue
+		}
+		visited[curr.GetBackupName()] = true
 		dependantBackups = append(dependantBackups, curr)
 		queue = append(queue, incrementsByBackup[curr.GetBackupName()]...)
 	}
@@ -491,7 +608,7 @@ func DeleteObjectsWhere(
 	folderFilter func(name string) bool,
 ) error {
 	// if folder has uncurrent versions we need to clean them as well
-	storage.SetShowAllVersions(folder, true)
+	folder = storage.WithAllVersions(folder)
 	relativePathObjects, err := multistorage.ListFolderRecursivelyWithFilter(ctx, folder, folderFilter)
 	if err != nil {
 		return err
@@ -512,7 +629,7 @@ func DeleteObjectsWhere(
 		return nil
 	}
 	if confirm {
-		err := folder.DeleteObjects(ctx, markedForDeletion)
+		err := deleteObjectsPhased(ctx, folder, markedForDeletion)
 		if err == nil {
 			tracelog.InfoLogger.Printf("Objects deleted successfully: count=%d\n", deletionCount)
 		}

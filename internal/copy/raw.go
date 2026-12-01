@@ -8,6 +8,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/wal-g/tracelog"
 	"github.com/wal-g/wal-g/internal"
@@ -16,8 +18,6 @@ import (
 	"github.com/wal-g/wal-g/utility"
 	"golang.org/x/sync/errgroup"
 )
-
-const defaultRawCopyConcurrency = 8
 
 var compressionExtensions = map[string]struct{}{
 	".br":   {},
@@ -54,13 +54,14 @@ const (
 
 // Entry describes one byte-preserving object transfer.
 type Entry struct {
-	SourcePath string
-	TargetPath string
-	Size       int64
-	Phase      Phase
-	Sequence   int
-	Mutable    bool
-	inline     []byte
+	SourcePath    string
+	TargetPath    string
+	Size          int64
+	Phase         Phase
+	Sequence      int
+	Mutable       bool
+	inline        []byte
+	skipRetention bool
 }
 
 // AddInline replaces a manifest destination with small planner-generated
@@ -74,6 +75,15 @@ func (p *Plan) AddInline(targetPath string, content []byte, phase Phase, mutable
 		Mutable:    mutable,
 		inline:     slices.Clone(content),
 	}
+}
+
+// AddInlineWithoutRetention publishes metadata without WAL-G's configured retention.
+func (p *Plan) AddInlineWithoutRetention(targetPath string, content []byte, phase Phase, mutable bool) {
+	p.AddInline(targetPath, content, phase, mutable)
+	targetPath = path.Clean(targetPath)
+	entry := p.entries[targetPath]
+	entry.skipRetention = true
+	p.entries[targetPath] = entry
 }
 
 // SetOrder adjusts publication order for an entry already in the manifest.
@@ -96,30 +106,232 @@ type Plan struct {
 	From storage.Folder
 	To   storage.Folder
 
+	scoped  bool
+	listed  map[string]bool
 	source  map[string]storage.Object
 	entries map[string]Entry
+}
+
+var errSourceReleased = errors.New("copy plan source inventory was released by Execute")
+
+func (p *Plan) checkSource() error {
+	if p.source == nil {
+		return errSourceReleased
+	}
+	return nil
 }
 
 // NewPlan inventories the source once so planners can validate the full
 // manifest before any destination object is written.
 func NewPlan(ctx context.Context, from, to storage.Folder) (*Plan, error) {
+	p := NewScopedPlan(from, to)
 	objects, err := storage.ListFolderRecursively(ctx, from)
 	if err != nil {
 		return nil, fmt.Errorf("list source storage: %w", err)
 	}
-
-	source := make(map[string]storage.Object, len(objects))
 	for _, object := range objects {
-		source[path.Clean(object.GetName())] = object
+		p.source[path.Clean(object.GetName())] = object
 	}
+	p.scoped = false
+	return p, nil
+}
 
-	return &Plan{From: from, To: to, source: source, entries: make(map[string]Entry)}, nil
+// NewScopedPlan inventories only explicitly requested backup dependencies.
+func NewScopedPlan(from, to storage.Folder) *Plan {
+	return &Plan{From: from, To: to, scoped: true,
+		listed: make(map[string]bool), source: make(map[string]storage.Object), entries: make(map[string]Entry)}
+}
+
+// InventoryPrefix is for payloads whose complete key set is not recorded in
+// metadata. Never pass a storage root when planning one selected backup.
+func (p *Plan) InventoryPrefix(ctx context.Context, prefix string) error {
+	if err := p.checkSource(); err != nil {
+		return err
+	}
+	if !p.scoped {
+		return nil
+	}
+	prefix = path.Clean(strings.TrimSuffix(prefix, "/"))
+	if err := validateSourcePath(prefix); err != nil {
+		return err
+	}
+	if p.listed[prefix] {
+		return nil
+	}
+	tracelog.InfoLogger.Printf("Listing selected copy source prefix %q", prefix)
+	start := time.Now()
+	listed := 0
+	folder := p.From.GetSubFolder(prefix)
+	if err := storage.WalkObjects(ctx, folder, func(object storage.Object) error {
+		name := path.Join(prefix, object.GetName())
+		p.source[name] = storage.NewLocalObjectWithVersion(name, object.GetLastModified(), object.GetSize(),
+			object.GetVersionID(), object.GetAdditionalInfo())
+		listed++
+		return nil
+	}); err != nil {
+		return fmt.Errorf("list source prefix %q: %w", prefix, err)
+	}
+	tracelog.InfoLogger.Printf("Listed selected copy source prefix %q: %d objects in %s", prefix, listed, time.Since(start))
+	p.listed[prefix] = true
+	return nil
+}
+
+// InventoryFolder reads only direct children, for backup/restore-point names.
+func (p *Plan) InventoryFolder(ctx context.Context, prefix string) error {
+	if err := p.checkSource(); err != nil {
+		return err
+	}
+	if err := validateSourcePath(path.Clean(prefix)); err != nil {
+		return err
+	}
+	objects, _, err := p.From.GetSubFolder(prefix).ListFolder(ctx)
+	if err != nil {
+		return err
+	}
+	for _, object := range objects {
+		name := path.Join(prefix, object.GetName())
+		p.source[name] = storage.NewLocalObjectWithVersion(name, object.GetLastModified(), object.GetSize(),
+			object.GetVersionID(), object.GetAdditionalInfo())
+	}
+	return nil
+}
+
+// FindObject looks up a known source key without listing its parent.
+func (p *Plan) FindObject(ctx context.Context, name string) (storage.Object, error) {
+	if err := p.checkSource(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	name = path.Clean(name)
+	if err := validateSourcePath(name); err != nil {
+		return nil, err
+	}
+	if object, ok := p.source[name]; ok {
+		return object, nil
+	}
+	object, err := p.From.StatObject(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	p.source[name] = object
+	return object, nil
+}
+
+// InventoryBackup discovers only one backup payload and its completion marker.
+func (p *Plan) InventoryBackup(ctx context.Context, basePath, name string) error {
+	if err := p.InventoryPrefix(ctx, path.Join(basePath, name)); err != nil {
+		return err
+	}
+	_, err := p.FindObject(ctx, path.Join(basePath, internal.SentinelNameFromBackup(name)))
+	return err
+}
+
+// AddSourceObject validates a known source key before adding it to a scoped plan.
+func (p *Plan) AddSourceObject(ctx context.Context, sourcePath, targetPath string, phase Phase, mutable bool) error {
+	if _, err := p.FindObject(ctx, sourcePath); err != nil {
+		return fmt.Errorf("required source object %q: %w", sourcePath, err)
+	}
+	return p.AddObject(sourcePath, targetPath, phase, mutable)
+}
+
+// AddSourceObjects adds corresponding source and target paths with the same publication settings.
+// It skips cached sources and waits for all lookups before changing the plan.
+func (p *Plan) AddSourceObjects(
+	ctx context.Context, sourcePaths, targetPaths []string, phase Phase, mutable bool, statConcurrency int,
+) (sourceLookups int, err error) {
+	if len(sourcePaths) != len(targetPaths) {
+		return 0, fmt.Errorf("got %d source paths and %d target paths", len(sourcePaths), len(targetPaths))
+	}
+	sourceLookups, err = p.findSourceObjects(ctx, sourcePaths, statConcurrency)
+	if err != nil {
+		return 0, err
+	}
+	for i, sourcePath := range sourcePaths {
+		if err := p.AddObject(sourcePath, targetPaths[i], phase, mutable); err != nil {
+			return 0, err
+		}
+	}
+	return sourceLookups, nil
+}
+
+func (p *Plan) findSourceObjects(ctx context.Context, sourcePaths []string, statConcurrency int) (int, error) {
+	if statConcurrency < 1 {
+		return 0, fmt.Errorf("stat concurrency must be positive, got %d", statConcurrency)
+	}
+	for _, sourcePath := range sourcePaths {
+		if err := validateSourcePath(path.Clean(sourcePath)); err != nil {
+			return 0, err
+		}
+	}
+	// Workers can safely write to distinct slice elements. Concurrent writes to p.source
+	// would race, so we populate the map after group.Wait().
+	objects := make([]storage.Object, len(sourcePaths))
+	lookups := 0
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(statConcurrency)
+	for i, sourcePath := range sourcePaths {
+		if groupCtx.Err() != nil {
+			break
+		}
+		name := path.Clean(sourcePath)
+		if _, cached := p.source[name]; cached {
+			continue
+		}
+		lookups++
+		group.Go(func() error {
+			if err := p.checkSource(); err != nil {
+				return err
+			}
+			object, err := p.From.StatObject(groupCtx, name)
+			if err != nil {
+				return fmt.Errorf("required source object %q: %w", name, err)
+			}
+			objects[i] = object
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	for i, object := range objects {
+		if object != nil {
+			p.source[path.Clean(sourcePaths[i])] = object
+		}
+	}
+	return lookups, nil
+}
+
+func validateSourcePath(name string) error {
+	if name == "." || name == ".." || strings.HasPrefix(name, "../") || path.IsAbs(name) {
+		return fmt.Errorf("invalid copy source path %q", name)
+	}
+	return nil
 }
 
 // SourceObjects returns the immutable source inventory used by this plan.
 func (p *Plan) SourceObjects() []storage.Object {
-	objects := make([]storage.Object, 0, len(p.source))
-	for _, object := range p.source {
+	return p.SourceObjectsAt("")
+}
+
+// SourceObjectsAt avoids sorting unrelated payload/shared-file keys for each
+// segment's WAL validation. This only reads the already inventoried objects.
+func (p *Plan) SourceObjectsAt(prefix string) []storage.Object {
+	if err := p.checkSource(); err != nil {
+		panic(err)
+	}
+	if prefix != "" {
+		prefix = strings.TrimSuffix(prefix, "/") + "/"
+	}
+	var objects []storage.Object
+	for name, object := range p.source {
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
 		objects = append(objects, object)
 	}
 	slices.SortFunc(objects, func(a, b storage.Object) int { return strings.Compare(a.GetName(), b.GetName()) })
@@ -128,6 +340,9 @@ func (p *Plan) SourceObjects() []storage.Object {
 
 // BackupNames returns completed backups found in the standard base-backup folder.
 func (p *Plan) BackupNames() []string {
+	if err := p.checkSource(); err != nil {
+		panic(err)
+	}
 	prefix := strings.TrimSuffix(utility.BaseBackupPath, "/") + "/"
 	names := make([]string, 0)
 	for name := range p.source {
@@ -146,7 +361,15 @@ func (p *Plan) BackupNames() []string {
 
 // ResolveBackupNames applies the shared empty/all and LATEST semantics.
 func (p *Plan) ResolveBackupNames(ctx context.Context, requested string) ([]string, error) {
+	if err := p.checkSource(); err != nil {
+		return nil, err
+	}
 	if requested == "" {
+		if p.scoped {
+			if err := p.InventoryFolder(ctx, utility.BaseBackupPath); err != nil {
+				return nil, err
+			}
+		}
 		names := p.BackupNames()
 		if len(names) == 0 {
 			return nil, internal.NewNoBackupsFoundError()
@@ -163,6 +386,9 @@ func (p *Plan) ResolveBackupNames(ctx context.Context, requested string) ([]stri
 // AddObject adds one source object. Duplicate destination paths must describe
 // the same immutable content; their latest publication order wins.
 func (p *Plan) AddObject(sourcePath, targetPath string, phase Phase, mutable bool) error {
+	if err := p.checkSource(); err != nil {
+		return err
+	}
 	sourcePath = path.Clean(sourcePath)
 	targetPath = path.Clean(targetPath)
 	object, ok := p.source[sourcePath]
@@ -187,6 +413,9 @@ func (p *Plan) AddObject(sourcePath, targetPath string, phase Phase, mutable boo
 
 // AddMatching adds every object accepted by match, preserving its path.
 func (p *Plan) AddMatching(match func(string) bool, phase Phase) error {
+	if err := p.checkSource(); err != nil {
+		return err
+	}
 	for name := range p.source {
 		if match(name) {
 			if err := p.AddObject(name, name, phase, false); err != nil {
@@ -285,10 +514,25 @@ func Execute(ctx context.Context, plan *Plan, options ExecuteOptions) error {
 		return err
 	}
 	options.MaxRetries = &retries
+	concurrency, err := options.copyConcurrency()
+	if err != nil {
+		return err
+	}
+	plan.source = nil
+	plan.listed = nil
 	byOrder, err := groupPendingEntries(ctx, plan, options)
 	if err != nil {
 		return err
 	}
+
+	var objects, size int64
+	for _, entries := range byOrder {
+		for _, entry := range entries {
+			objects++
+			size += entry.Size
+		}
+	}
+	tracelog.InfoLogger.Printf("Copying %d objects, %d bytes, up to %d objects at a time.", objects, size, concurrency)
 
 	orders := make([]publicationOrder, 0, len(byOrder))
 	for order := range byOrder {
@@ -311,7 +555,7 @@ func Execute(ctx context.Context, plan *Plan, options ExecuteOptions) error {
 	})
 	for _, order := range orders {
 		group, groupCtx := errgroup.WithContext(ctx)
-		group.SetLimit(defaultRawCopyConcurrency)
+		group.SetLimit(concurrency)
 		for _, entry := range byOrder[order] {
 			if groupCtx.Err() != nil {
 				break
@@ -326,28 +570,60 @@ func Execute(ctx context.Context, plan *Plan, options ExecuteOptions) error {
 }
 
 func groupPendingEntries(ctx context.Context, plan *Plan, options ExecuteOptions) (map[publicationOrder][]Entry, error) {
-	targetObjects, err := storage.ListFolderRecursively(ctx, plan.To)
+	entries := plan.Entries()
+	concurrency, err := options.copyStatConcurrency()
 	if err != nil {
-		return nil, fmt.Errorf("list destination storage: %w", err)
+		return nil, err
 	}
-	target := make(map[string]storage.Object, len(targetObjects))
-	for _, object := range targetObjects {
-		target[path.Clean(object.GetName())] = object
+	tracelog.InfoLogger.Printf("Checking destination objects of %d planned entries", len(entries))
+	start := time.Now()
+	checked := 0
+	var found atomic.Int64
+	existing := make([]storage.Object, len(entries))
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(concurrency)
+	for i, entry := range entries {
+		if entry.Mutable {
+			continue
+		}
+		if groupCtx.Err() != nil {
+			break
+		}
+		checked++
+		group.Go(func() error {
+			object, err := plan.To.StatObject(groupCtx, entry.TargetPath)
+			var missing storage.ObjectNotFoundError
+			if errors.As(err, &missing) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("stat destination object %q: %w", entry.TargetPath, err)
+			}
+			existing[i] = object
+			found.Add(1)
+			return nil
+		})
 	}
-
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	tracelog.InfoLogger.Printf("Checked %d destination objects in %s: %d already exist", checked, time.Since(start), found.Load())
 	byOrder := map[publicationOrder][]Entry{}
-	for _, entry := range plan.Entries() {
-		if existing, ok := target[entry.TargetPath]; ok && !entry.Mutable {
-			if existing.GetSize() == entry.Size {
+	for i, entry := range entries {
+		if object := existing[i]; object != nil {
+			if object.GetSize() == entry.Size {
 				tracelog.DebugLogger.Printf("Skipping existing object %q", entry.TargetPath)
 				continue
 			}
 			if !options.OverwriteConflicts {
 				return nil, fmt.Errorf("destination object %q conflicts with source: source size %d, destination size %d",
-					entry.TargetPath, entry.Size, existing.GetSize())
+					entry.TargetPath, entry.Size, object.GetSize())
 			}
 			tracelog.WarningLogger.Printf("Will overwrite conflicting destination object %q: source size %d, destination size %d",
-				entry.TargetPath, entry.Size, existing.GetSize())
+				entry.TargetPath, entry.Size, object.GetSize())
 		}
 		order := publicationOrder{phase: entry.Phase, sequence: entry.Sequence}
 		byOrder[order] = append(byOrder[order], entry)
@@ -388,10 +664,13 @@ func copyObjectWithoutMetrics(ctx context.Context, from, to storage.Folder, entr
 func copyObjectAttempt(ctx context.Context, from, to storage.Folder, entry Entry,
 	options *ExecuteOptions, serverCopyErr *error) error {
 	if entry.inline != nil {
+		if entry.skipRetention {
+			ctx = storage.WithoutRetention(ctx)
+		}
 		if err := to.PutObject(ctx, entry.TargetPath, bytes.NewReader(entry.inline)); err != nil {
 			return &transferError{"write destination metadata", to, err}
 		}
-		tracelog.InfoLogger.Printf("Published metadata %q.", entry.TargetPath)
+		tracelog.InfoLogger.Printf("Published metadata %q (%d bytes).", entry.TargetPath, entry.Size)
 		return nil
 	}
 
@@ -399,6 +678,10 @@ func copyObjectAttempt(ctx context.Context, from, to storage.Folder, entry Entry
 		if copier, ok := to.(storage.CrossFolderCopier); ok && copier.CanCopyFrom(from) {
 			*serverCopyErr = copier.CopyObjectFrom(ctx, from, entry.SourcePath, entry.TargetPath, entry.Size)
 			if *serverCopyErr == nil {
+				tracelog.InfoLogger.Printf(
+					"Copied %q to %q on the storage side (%d bytes).",
+					entry.SourcePath, entry.TargetPath, entry.Size,
+				)
 				return nil
 			}
 			if ctx.Err() != nil || errors.Is(*serverCopyErr, context.Canceled) ||
@@ -415,6 +698,9 @@ func copyObjectAttempt(ctx context.Context, from, to storage.Folder, entry Entry
 	if err := streamObject(ctx, from, to, entry.SourcePath, entry.TargetPath, entry.Size, nil); err != nil {
 		return fmt.Errorf("copy %q to %q: %w", entry.SourcePath, entry.TargetPath, err)
 	}
-	tracelog.InfoLogger.Printf("Streamed %q to %q through WAL-G without transformation.", entry.SourcePath, entry.TargetPath)
+	tracelog.InfoLogger.Printf(
+		"Streamed %q to %q through WAL-G without transformation (%d bytes).",
+		entry.SourcePath, entry.TargetPath, entry.Size,
+	)
 	return nil
 }

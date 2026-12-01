@@ -548,22 +548,13 @@ outer:
 }
 
 func getBinlogSinceTS(ctx context.Context, folder storage.Folder, backupName string, streamSentinel *StreamSentinelDto) (time.Time, error) {
-	startTS := utility.MaxTime // far future
 	tracelog.InfoLogger.Printf("Backup sentinel: %s", streamSentinel.String())
 
-	// case when backup was uploaded before first binlog
-	sentinels, _, err := folder.GetSubFolder(utility.BaseBackupPath).ListFolder(ctx)
+	obj, err := folder.GetSubFolder(utility.BaseBackupPath).StatObject(ctx, internal.SentinelNameFromBackup(backupName))
 	if err != nil {
 		return time.Time{}, err
 	}
-	for _, sentinel := range sentinels {
-		if strings.HasPrefix(sentinel.GetName(), backupName) {
-			tracelog.InfoLogger.Printf("Backup sentinel file: %s (%s)", sentinel.GetName(), sentinel.GetLastModified())
-			if sentinel.GetLastModified().Before(startTS) {
-				startTS = sentinel.GetLastModified()
-			}
-		}
-	}
+	startTS := obj.GetLastModified()
 	// case when binlog was uploaded before backup
 	binlogs, _, err := folder.GetSubFolder(BinlogPath).ListFolder(ctx)
 	if err != nil {

@@ -24,6 +24,8 @@ func NewFolder(connection *swift.Connection, container swift.Container, path str
 	return &Folder{connection, container, path}
 }
 
+func (*Folder) HasCaseSensitiveKeys() bool { return true }
+
 func (folder *Folder) GetPath() string {
 	return folder.path
 }
@@ -142,7 +144,7 @@ func (folder *Folder) CopyObject(ctx context.Context, srcPath string, dstPath st
 
 func (folder *Folder) DeleteObjects(ctx context.Context, objectsWithRelativePaths []storage.Object) error {
 	for _, object := range objectsWithRelativePaths {
-		path := storage.JoinPath(folder.path, object.GetName())
+		path := storage.AddDelimiterToPath(folder.path) + strings.TrimLeft(object.GetName(), "/")
 		tracelog.DebugLogger.Printf("Delete object %v\n", path)
 		err := folder.connection.ObjectDelete(ctx, folder.container.Name, path)
 		if err == swift.ObjectNotFound {

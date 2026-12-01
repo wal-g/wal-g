@@ -3,6 +3,7 @@ package s3
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -19,6 +20,7 @@ type Storage struct {
 type Config struct {
 	IsolateEndpointSource      bool     `json:"-"`
 	Secrets                    *Secrets `json:"-"`
+	MaxIdleConnsPerHost        int      `json:"-"`
 	Region                     string
 	Endpoint                   string
 	EndpointSource             string
@@ -28,6 +30,7 @@ type Config struct {
 	RootPath                   string
 	AccessKey                  string
 	SessionToken               string
+	SharedConfigFile           string
 	RoleARN                    string
 	DualStack                  bool
 	SessionName                string
@@ -51,6 +54,7 @@ type Config struct {
 	EnableVersioning           string
 	DeleteBatchSize            int
 	showAllVersions            bool // When true, include deleted objects in listing (for st ls --all-versions)
+	listingMu                  sync.Mutex
 }
 
 type Secrets struct {
