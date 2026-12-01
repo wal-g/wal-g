@@ -155,7 +155,7 @@ mysql_start() {
     mkdir -p /var/run/mysqld /var/log/mysql || return 1
     chown mysql:mysql /var/run/mysqld /var/log/mysql || return 1
     mysqld --user=mysql --pid-file=/var/run/mysqld/mysqld.pid \
-        --log-error=/var/log/mysql/error.log &
+        --log-error=/var/log/mysql/error.log "$@" &
     mysql_test_pid=$!
     mysql_start_attempt=0
     while [ "$mysql_start_attempt" -lt 60 ]; do
@@ -216,11 +216,11 @@ mysql_initialize_and_start() {
     case "$mysql_binary_version" in
         *" Ver 5.7."*)
             mysqld --initialize --user=mysql --init-file=/etc/mysql/init.sql || return 1
-            mysql_start
+            mysql_start "$@"
             ;;
         *)
             mysqld --initialize-insecure --user=mysql || return 1
-            mysql_start || return 1
+            mysql_start "$@" || return 1
             mysql --no-defaults --user=root < /etc/mysql/init.sql
             ;;
     esac
