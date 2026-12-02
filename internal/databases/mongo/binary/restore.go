@@ -126,47 +126,23 @@ func (restoreService *RestoreService) reconfigMongo(
 	rsConfig RsConfig, shConfig ShConfig, replyOplogConfig ReplyOplogConfig,
 	mongoCfgConfig MongoCfgConfig, sentinel *models.Backup, partial bool,
 ) error {
-	return runReconfigPhases(reconfigPhases{
-		fixReplicationState: func() error {
-			return restoreService.fixReplset(ctx, rsConfig, partial)
-		},
-		recoverFromOplog: func() error {
-			return restoreService.recoverFromOplogAsStandalone(ctx, sentinel, partial)
-		},
-		replayOplog: func() error {
-			return restoreService.oplogReply(ctx, replyOplogConfig, partial)
-		},
-		fixShardingMetadata: func() error {
-			return restoreService.fixShardingMetadata(ctx, shConfig, mongoCfgConfig, partial)
-		},
-	}, replyOplogConfig.HasPitr)
-}
-
-type reconfigPhases struct {
-	fixReplicationState func() error
-	recoverFromOplog    func() error
-	replayOplog         func() error
-	fixShardingMetadata func() error
-}
-
-// runReconfigPhases fixes sharding metadata last: oplog entries applied by the recovery and by the PITR replay
-// can write the source cluster's shardIdentity, config.shards and config.cache.* documents back.
-func runReconfigPhases(phases reconfigPhases, hasPitr bool) error {
-	if err := phases.fixReplicationState(); err != nil {
+	if err := restoreService.fixReplset(ctx, rsConfig, partial); err != nil {
 		return err
 	}
 
-	if err := phases.recoverFromOplog(); err != nil {
+	if err := restoreService.recoverFromOplogAsStandalone(ctx, sentinel, partial); err != nil {
 		return err
 	}
 
-	if hasPitr {
-		if err := phases.replayOplog(); err != nil {
+	if replyOplogConfig.HasPitr {
+		if err := restoreService.oplogReply(ctx, replyOplogConfig, partial); err != nil {
 			return err
 		}
 	}
 
-	return phases.fixShardingMetadata()
+	// Fix sharding metadata last: oplog entries applied by the recovery and by the PITR replay
+	// can write the source cluster's shardIdentity, config.shards and config.cache.* documents back.
+	return restoreService.fixShardingMetadata(ctx, shConfig, mongoCfgConfig, partial)
 }
 
 func (restoreService *RestoreService) downloadFromTarArchives(ctx context.Context,
