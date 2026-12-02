@@ -1,6 +1,7 @@
 package internal_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -89,10 +90,19 @@ func TestPruneOldObjectVersions(t *testing.T) {
 			folder.EXPECT().GetVersioningEnabled(t.Context()).Return(tc.versioningEnabled)
 			if tc.versioningEnabled {
 				child := mocks.NewMockFolder(ctrl)
+				folder.EXPECT().GetPath().Return("root/").AnyTimes()
+				child.EXPECT().GetPath().Return("root/binlog_005/")
 				folder.EXPECT().ListFolder(t.Context()).Return(tc.objects, []storage.Folder{child}, nil)
 			}
 			if len(tc.expectedDeleted) > 0 {
-				folder.EXPECT().DeleteObjects(t.Context(), tc.expectedDeleted).Return(nil)
+				folder.EXPECT().DeleteObjects(t.Context(), gomock.Any()).DoAndReturn(func(_ context.Context, deleted []storage.Object) error {
+					require.Len(t, deleted, len(tc.expectedDeleted))
+					for i, obj := range deleted {
+						require.Equal(t, tc.expectedDeleted[i].GetName(), obj.GetName())
+						require.Equal(t, tc.expectedDeleted[i].GetVersionID(), obj.GetVersionID())
+					}
+					return nil
+				})
 			}
 
 			var target storage.Folder = folder
