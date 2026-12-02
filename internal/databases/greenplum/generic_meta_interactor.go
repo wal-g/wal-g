@@ -105,7 +105,6 @@ func modifyBackupSentinel(ctx context.Context,
 		return errors.Wrap(err, "failed to fetch the existing backup metadata for modifying")
 	}
 	sentinel = modifier(sentinel)
-	ctx = storage.WithMetadataStorageClass(ctx)
 	err = backup.UploadSentinel(ctx, sentinel)
 	if err != nil {
 		return errors.Wrap(err, "failed to upload the modified metadata to the storage")

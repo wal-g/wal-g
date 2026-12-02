@@ -77,10 +77,10 @@ Removing a sentinel also does not protect a restore that has already read it.
 - Keep per-storage endpoint discovery, credentials and HTTP transport changes
   isolated. Changing a shared transport can affect an already active primary
   client. Check `pkg/storages/s3/session.go` and its tests.
-- Use `WithMetadataStorageClass` on metadata writes. The selected S3 destination
+- `UploadDto` and `RegularUploader.UploadJSON` request the metadata storage
+  class. Use `WithMetadataStorageClass` for direct metadata uploads, such as
+  PostgreSQL's extended metadata and size journals. The selected S3 destination
   resolves its own metadata class and falls back to its regular class.
-  Greenplum's initial and recalculated AO/PAX size aggregates share
-  `uploadSharedSize` in `internal/databases/greenplum/shared_size.go`.
 - Recursive filesystem listings can contain leading slashes. Normalize paths
   before applying protected-prefix filters, and test both forms through wrappers.
 

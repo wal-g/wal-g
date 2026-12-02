@@ -271,7 +271,6 @@ func (rpc *RestorePointCreator) uploadMetadata(
 	tracelog.InfoLogger.Printf("Uploading restore point metadata file %s", metaFileName)
 	tracelog.InfoLogger.Println(meta.String())
 
-	ctx = storage.WithMetadataStorageClass(ctx)
 	return internal.UploadDto(ctx, rpc.Uploader.Folder(), meta, metaFileName)
 }
 

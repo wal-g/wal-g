@@ -324,7 +324,6 @@ func (bh *BackupHandler) uploadRestorePointMetadata(
 	tracelog.InfoLogger.Printf("Uploading restore point metadata file %s", metaFileName)
 	tracelog.InfoLogger.Println(meta.String())
 
-	ctx = storage.WithMetadataStorageClass(ctx)
 	if err := internal.UploadDto(ctx, bh.workers.Uploader.Folder(), meta, metaFileName); err != nil {
 		return fmt.Errorf("upload metadata file for restore point %s: %w", meta.Name, err)
 	}
@@ -503,7 +502,6 @@ func (bh *BackupHandler) uploadSentinel(ctx context.Context, sentinelDto BackupS
 
 	sentinelUploader := bh.workers.Uploader
 	sentinelUploader.ChangeDirectory(utility.BaseBackupPath)
-	ctx = storage.WithMetadataStorageClass(ctx)
 	return internal.UploadSentinel(ctx, sentinelUploader, sentinelDto, bh.currBackupInfo.backupName)
 }
 

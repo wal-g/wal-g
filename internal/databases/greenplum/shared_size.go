@@ -79,7 +79,6 @@ func uploadSharedSize(
 		backupName, sum, len(segments))
 
 	dto := SharedSizeDTO{SharedSize: sum}
-	ctx = storage.WithMetadataStorageClass(ctx)
 	if err := internal.UploadDto(ctx, baseBackupsFolder, dto, metadataPath(backupName)); err != nil {
 		return fmt.Errorf("failed to upload the cluster-wide shared size: %w", err)
 	}

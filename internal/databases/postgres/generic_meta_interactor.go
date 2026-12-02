@@ -90,7 +90,6 @@ func modifyBackupMetadata(ctx context.Context,
 		return errors.Wrap(err, "failed to fetch the existing backup metadata for modifying")
 	}
 	meta = modifier(meta)
-	ctx = storage.WithMetadataStorageClass(ctx)
 	err = backup.UploadMetadata(ctx, meta)
 	if err != nil {
 		return errors.Wrap(err, "failed to upload the modified metadata to the storage")
