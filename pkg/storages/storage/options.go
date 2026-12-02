@@ -42,3 +42,15 @@ func StorageClassFromContext(ctx context.Context) string {
 	class, _ := ctx.Value(storageClassKey{}).(string)
 	return class
 }
+
+type metadataStorageClassKey struct{}
+
+// WithMetadataStorageClass requests the destination's metadata class for one write.
+func WithMetadataStorageClass(ctx context.Context) context.Context {
+	return context.WithValue(ctx, metadataStorageClassKey{}, true)
+}
+
+func MetadataStorageClassRequested(ctx context.Context) bool {
+	requested, _ := ctx.Value(metadataStorageClassKey{}).(bool)
+	return requested
+}

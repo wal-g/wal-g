@@ -299,7 +299,8 @@ func (c *GpTarBallComposer) FinishComposing() (internal.TarFileSets, error) {
 		return nil, fmt.Errorf("failed to get the uploaded AO files size: %w", err)
 	}
 
-	err = internal.UploadDto(c.reqCtx, c.uploader.Folder(), aoMeta, ao.GetFilesMetadataPath(c.backupName))
+	ctx := storage.WithMetadataStorageClass(c.reqCtx)
+	err = internal.UploadDto(ctx, c.uploader.Folder(), aoMeta, ao.GetFilesMetadataPath(c.backupName))
 	if err != nil {
 		return nil, fmt.Errorf("failed to upload AO files metadata: %v", err)
 	}
@@ -310,7 +311,7 @@ func (c *GpTarBallComposer) FinishComposing() (internal.TarFileSets, error) {
 		return nil, fmt.Errorf("failed to get the uploaded PAX files size: %w", err)
 	}
 
-	err = internal.UploadDto(c.reqCtx, c.uploader.Folder(), paxMeta, pax.GetFilesMetadataPath(c.backupName))
+	err = internal.UploadDto(ctx, c.uploader.Folder(), paxMeta, pax.GetFilesMetadataPath(c.backupName))
 	if err != nil {
 		return nil, fmt.Errorf("failed to upload PAX files metadata: %v", err)
 	}

@@ -2,6 +2,7 @@ package s3
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/md5"
 	"encoding/base64"
@@ -115,6 +116,30 @@ func TestCreateUploadInput_StorageClassOverride(t *testing.T) {
 
 	input = uploader.createUploadInput(ctx, dummyBucket, dummyPath, dummyContent)
 	require.Equal(t, types.StorageClassStandardIa, input.StorageClass)
+}
+
+func TestConfiguredMetadataStorageClass(t *testing.T) {
+	for _, metadataClass := range []types.StorageClass{"", types.StorageClassStandard} {
+		t.Run(cmp.Or(string(metadataClass), "unset"), func(t *testing.T) {
+			configured, err := ConfigureStorage(t.Context(), "s3://bucket/prefix", map[string]string{
+				"AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": "key", "AWS_SECRET_ACCESS_KEY": "secret",
+				"UPLOAD_CONCURRENCY": "1", "S3_STORAGE_CLASS": "STANDARD_IA",
+				"S3_METADATA_STORAGE_CLASS": string(metadataClass),
+			})
+			require.NoError(t, err)
+			uploader := configured.RootFolder().(*Folder).uploader
+			ctx := t.Context()
+			metadataCtx := storage.WithMetadataStorageClass(ctx)
+
+			metadataInput := uploader.createUploadInput(metadataCtx, dummyBucket, dummyPath, dummyContent)
+			require.Equal(t, cmp.Or(metadataClass, types.StorageClassStandardIa), metadataInput.StorageClass)
+			dataInput := uploader.createUploadInput(ctx, dummyBucket, dummyPath, dummyContent)
+			require.Equal(t, types.StorageClassStandardIa, dataInput.StorageClass)
+			overrideInput := uploader.createUploadInput(storage.WithStorageClass(metadataCtx, "ONEZONE_IA"),
+				dummyBucket, dummyPath, dummyContent)
+			require.Equal(t, types.StorageClassOnezoneIa, overrideInput.StorageClass)
+		})
+	}
 }
 
 type capturingUploaderAPI struct {

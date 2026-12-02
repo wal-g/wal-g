@@ -112,7 +112,9 @@ func (ji *JournalInfo) Upload(ctx context.Context, folder storage.Folder) error 
 		return err
 	}
 
-	return folder.PutObject(storage.WithoutRetention(ctx), ji.JournalName, bytes.NewBuffer(rawJournalInfo))
+	ctx = storage.WithoutRetention(ctx)
+	ctx = storage.WithMetadataStorageClass(ctx)
+	return folder.PutObject(ctx, ji.JournalName, bytes.NewBuffer(rawJournalInfo))
 }
 
 // GetNext retrieves the JournalInfo that is immediately older/newer than the current one from S3

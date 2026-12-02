@@ -646,6 +646,7 @@ func (bh *BackupHandler) waitForWALArchive(ctx context.Context, rootFolder stora
 }
 
 func (bh *BackupHandler) uploadMetadata(ctx context.Context, sentinelDto BackupSentinelDto, filesMetaDto FilesMetadataDto) {
+	ctx = storage.WithMetadataStorageClass(ctx)
 	curBackupName := bh.CurBackupInfo.Name
 	meta := NewExtendedMetadataDto(bh.Arguments.isPermanent, bh.PgInfo.PgDataDirectory,
 		bh.CurBackupInfo.StartTime, sentinelDto)

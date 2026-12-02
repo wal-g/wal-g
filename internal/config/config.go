@@ -476,6 +476,7 @@ var (
 		"AWS_S3_FORCE_PATH_STYLE":         true,
 		"WALG_S3_CA_CERT_FILE":            true,
 		"WALG_S3_STORAGE_CLASS":           true,
+		"WALG_S3_METADATA_STORAGE_CLASS":  true,
 		"WALG_S3_SSE":                     true,
 		"WALG_S3_SSE_C":                   true,
 		"WALG_S3_SSE_KMS_ID":              true,
