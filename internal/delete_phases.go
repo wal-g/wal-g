@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
+	"github.com/cenkalti/backoff/v5"
+	"github.com/wal-g/tracelog"
 	"github.com/wal-g/wal-g/internal/multistorage"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
 	"github.com/wal-g/wal-g/utility"
@@ -41,12 +44,8 @@ func deleteObjectsPhased(ctx context.Context, folder storage.Folder, objects []s
 		if err != nil {
 			return err
 		}
-		exists, err := selected.Exists(ctx, obj.GetName())
-		if err != nil {
+		if err := waitForSentinelDeletion(ctx, selected, obj); err != nil {
 			return err
-		}
-		if exists {
-			return fmt.Errorf("sentinel deletion unconfirmed: %s", identity)
 		}
 	}
 	for len(payload) > 0 {
@@ -57,4 +56,32 @@ func deleteObjectsPhased(ctx context.Context, folder storage.Folder, objects []s
 		payload = payload[n:]
 	}
 	return nil
+}
+
+// Poll the same key and storage after DELETE, allowing briefly stale existence
+// checks. Do not repeat DELETE: a new sentinel may have been written meanwhile.
+func waitForSentinelDeletion(ctx context.Context, folder storage.Folder, obj storage.Object) error {
+	identity := multistorage.GetStorage(obj) + "/" + obj.GetName()
+	_, err := backoff.Retry(ctx, func() (bool, error) {
+		if err := ctx.Err(); err != nil {
+			return false, backoff.Permanent(err)
+		}
+		exists, err := folder.Exists(ctx, obj.GetName())
+		if err != nil {
+			return false, backoff.Permanent(err)
+		}
+		if exists {
+			return false, fmt.Errorf("sentinel deletion unconfirmed: %s", identity)
+		}
+		return true, ctx.Err()
+	}, backoff.WithMaxTries(5), backoff.WithMaxElapsedTime(0),
+		backoff.WithBackOff(&backoff.ExponentialBackOff{
+			InitialInterval: 250 * time.Millisecond,
+			Multiplier:      2,
+			MaxInterval:     2 * time.Second,
+		}),
+		backoff.WithNotify(func(_ error, delay time.Duration) {
+			tracelog.DebugLogger.Printf("Sentinel still visible after deletion: %s; retrying in %s", identity, delay)
+		}))
+	return err
 }

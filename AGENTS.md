@@ -56,10 +56,13 @@ is separate from sentinel-based publication. Check which parts your branch
 actually implements. A HEAD/Exists followed by PUT is not an exclusive claim.
 
 The proposed deletion ordering is: remove the sentinel and confirm success,
-remove the payload and confirm success, then release the reservation. This is
-not guaranteed by the current shared `internal/delete_handler.go`, which passes
-selected objects together to `DeleteObjects`. Sorting one batch is not a
-transaction or a barrier between these phases. Safe release also requires
+remove the payload and confirm success, then release the reservation. Shared
+`internal/delete_phases.go` already separates sentinel deletion and absence
+checks from payload deletion, but does not confirm payload absence or release
+reservations. Sentinel absence checks retry briefly on the same storage when
+the object remains visible; lookup errors and cancellation stop payload deletion.
+Retry the check, not DELETE, which could remove a newly written sentinel. See
+`internal/delete_phases_test.go`. Safe release also requires
 excluding stale writers and overlapping cleanup; a missing sentinel or an old
 timestamp alone cannot establish that. Reservation release remains a separate
 protocol change, not a consequence of ignoring empty directories.
