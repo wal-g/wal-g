@@ -439,6 +439,7 @@ A good way to start troubleshooting problems is by setting one or both of these 
 * `WALG_LOG_LEVEL=DEVEL`
 
 Prints out the used configuration of WAL-G and detailed logs of the used command.
+For S3 requests it logs the HTTP method, endpoint and object path before sending the request.
 
 * `S3_LOG_LEVEL=DEVEL`
 
