@@ -47,7 +47,7 @@ func (f *mariadbGtidFilter) isValid() bool {
 // 1. Extract GTIDs from the NEXT binlog (MARIADB_GTID_LIST_EVENT)
 // 2. This represents the end-state checkpoint of the CURRENT binlog
 // 3. If archived checkpoint already contains this end-state → skip (already uploaded)
-// 4. Otherwise → upload and update archived checkpoint
+// 4. Otherwise → upload; the caller updates the checkpoint after success
 //
 // Why check the NEXT binlog?
 //   - Each binlog starts with MARIADB_GTID_LIST_EVENT containing all GTIDs
@@ -86,14 +86,7 @@ func (f *mariadbGtidFilter) shouldUpload(binlog, nextBinlog string) bool {
 
 	// First run - no archived checkpoint yet
 	if f.gtidArchived == nil || f.gtidArchived.String() == "" {
-		tracelog.DebugLogger.Printf("First binlog - initializing archived checkpoint. (mariadb gtid check)\n")
-		cloned, ok := nextPreviousGTIDs.Clone().(*mysql.MariadbGTIDSet)
-		if !ok || cloned == nil {
-			tracelog.InfoLogger.Printf(
-				"Cannot clone GTID set for binlog %s. Upload to be safe. (mariadb gtid check)\n", binlog)
-			return true
-		}
-		f.gtidArchived = cloned
+		tracelog.DebugLogger.Printf("No archived checkpoint; upload binlog. (mariadb gtid check)\n")
 		return true
 	}
 
@@ -105,24 +98,7 @@ func (f *mariadbGtidFilter) shouldUpload(binlog, nextBinlog string) bool {
 		return false
 	}
 
-	// New checkpoint - update archived state
-	// Merge the new checkpoint into our archived set
-	err = f.gtidArchived.Update(nextPreviousGTIDs.String())
-	if err != nil {
-		tracelog.WarningLogger.Printf("Cannot update archived checkpoint with %s: %v. Upload %s to be safe. (mariadb gtid check)\n",
-			nextPreviousGTIDs.String(), err, binlog)
-		return true
-	}
-
 	tracelog.InfoLogger.Printf("Should upload binlog %s with end-state checkpoint: %s (mariadb gtid check)\n",
 		binlog, nextPreviousGTIDs.String())
 	return true
-}
-
-// getArchivedGTIDString returns the string representation of the archived GTID checkpoint for MariaDB
-func (f *mariadbGtidFilter) getArchivedGTIDString() string {
-	if f.gtidArchived == nil {
-		return ""
-	}
-	return f.gtidArchived.String()
 }
