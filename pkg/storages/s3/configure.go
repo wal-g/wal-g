@@ -33,6 +33,7 @@ const (
 	sseCSetting                       = "S3_SSE_C"
 	sseKmsIDSetting                   = "S3_SSE_KMS_ID"
 	storageClassSetting               = "S3_STORAGE_CLASS"
+	metadataStorageClassSetting       = "S3_METADATA_STORAGE_CLASS"
 	uploadConcurrencySetting          = "UPLOAD_CONCURRENCY"
 	caCertFileSetting                 = "S3_CA_CERT_FILE"
 	maxPartSizeSetting                = "S3_MAX_PART_SIZE"
@@ -81,6 +82,7 @@ var SettingList = []string{
 	sseCSetting,
 	sseKmsIDSetting,
 	storageClassSetting,
+	metadataStorageClassSetting,
 	uploadConcurrencySetting,
 	caCertFileSetting,
 	maxPartSizeSetting,
@@ -266,6 +268,7 @@ func configureStorage(
 			MaxPartSize:                  maxPartSize,
 			AutoPartSize:                 autoPartSize,
 			StorageClass:                 storageClass,
+			MetadataStorageClass:         settings[metadataStorageClassSetting],
 			ServerSideEncryption:         settings[sseSetting],
 			ServerSideEncryptionCustomer: settings[sseCSetting],
 			ServerSideEncryptionKMSID:    settings[sseKmsIDSetting],
