@@ -20,6 +20,7 @@ type UploaderConfig struct {
 	MaxPartSize                  int
 	AutoPartSize                 bool
 	StorageClass                 string
+	MetadataStorageClass         string
 	ServerSideEncryption         string
 	ServerSideEncryptionCustomer string
 	ServerSideEncryptionKMSID    string
@@ -50,6 +51,7 @@ func createUploader(s3Client *s3.Client, config *UploaderConfig) (*Uploader, err
 	)
 	uploader.partSize = int64(config.MaxPartSize)
 	uploader.autoPartSize = config.AutoPartSize
+	uploader.metadataStorageClass = config.MetadataStorageClass
 	return uploader, nil
 }
 
@@ -61,6 +63,7 @@ type Uploader struct {
 	SSECustomerKey       string
 	SSEKMSKeyID          string
 	StorageClass         string
+	metadataStorageClass string
 	RetentionMode        string
 	RetentionPeriod      time.Duration
 }
@@ -96,11 +99,15 @@ func (uploader *Uploader) objectLock(ctx context.Context) (types.ObjectLockMode,
 }
 
 func (uploader *Uploader) createUploadInput(ctx context.Context, bucket, path string, content io.Reader) *s3.PutObjectInput {
+	defaultClass := uploader.StorageClass
+	if storage.MetadataStorageClassRequested(ctx) {
+		defaultClass = cmp.Or(uploader.metadataStorageClass, defaultClass)
+	}
 	uploadInput := &s3.PutObjectInput{
 		Bucket:       aws.String(bucket),
 		Key:          aws.String(path),
 		Body:         content,
-		StorageClass: types.StorageClass(cmp.Or(storage.StorageClassFromContext(ctx), uploader.StorageClass)),
+		StorageClass: types.StorageClass(cmp.Or(storage.StorageClassFromContext(ctx), defaultClass)),
 	}
 	uploadInput.ObjectLockMode, uploadInput.ObjectLockRetainUntilDate = uploader.objectLock(ctx)
 

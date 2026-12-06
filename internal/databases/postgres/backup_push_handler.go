@@ -807,6 +807,7 @@ func (bh *BackupHandler) uploadExtendedMetadata(ctx context.Context, meta Extend
 		return internal.NewSentinelMarshallingError(metaFile, err)
 	}
 	tracelog.DebugLogger.Printf("Uploading metadata file (%s):\n%s", metaFile, dtoBody)
+	ctx = storage.WithMetadataStorageClass(ctx)
 	return bh.Arguments.Uploader.Upload(ctx, metaFile, bytes.NewReader(dtoBody))
 }
 

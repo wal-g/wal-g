@@ -224,8 +224,9 @@ func (uploader *RegularUploader) Upload(ctx context.Context, path string, conten
 	return nil
 }
 
-// UploadJSON uploads raw JSON to storage without allocating memory for whole JSON.
+// UploadJSON streams metadata as JSON to storage.
 func (uploader *RegularUploader) UploadJSON(ctx context.Context, path string, data any) error {
+	ctx = storage.WithMetadataStorageClass(ctx)
 	reader, writer := io.Pipe()
 
 	errorGroup, _ := errgroup.WithContext(ctx)
