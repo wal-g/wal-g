@@ -97,9 +97,8 @@ written by `backup-copy`. Defaults to `STANDARD`.
 
 * `WALG_S3_METADATA_STORAGE_CLASS`
 
-Sets the S3 storage class for backup stop sentinels written by `backup-push`
-and `xtrabackup-push`, backup size journals written with `--count-journals`,
-and `binlog_sentinel_005.json` written by `binlog-push`. If unset or empty,
+Sets the S3 storage class for backup stop sentinels, backup size journals,
+and `binlog_sentinel_005.json`. If unset or empty,
 WAL-G uses `WALG_S3_STORAGE_CLASS` from the selected S3 destination.
 
 Usage
