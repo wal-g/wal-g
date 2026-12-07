@@ -139,7 +139,9 @@ func (restoreService *RestoreService) reconfigMongo(
 			return err
 		}
 	}
-	return nil
+
+	// must run last: the oplog replay appends entries, so the top of the oplog is final only here
+	return restoreService.fixMinValid(ctx, partial)
 }
 
 func (restoreService *RestoreService) downloadFromTarArchives(ctx context.Context,
@@ -227,6 +229,47 @@ func (restoreService *RestoreService) recoverFromOplogAsStandalone(ctx context.C
 	)
 	if err != nil {
 		return errors.Wrap(err, "unable to create mongod service")
+	}
+
+	err = mongodService.Shutdown(ctx)
+	if err != nil {
+		return err
+	}
+
+	return mongodProcess.Wait()
+}
+
+// fixMinValid points the replica set recovery start point (local.replset.minvalid)
+// at the last oplog entry. It relies on the data files already containing every
+// oplog entry up to the top of the oplog, which recoverFromOplogAsStandalone and
+// the oplog replay guarantee. Otherwise mongod replays operations that are already
+// applied on the next start, or aborts with 40292 if the start point is no longer
+// in the oplog.
+func (restoreService *RestoreService) fixMinValid(ctx context.Context, partial bool) error {
+	mongodProcess := Mongod(restoreService.minimalConfigPath).
+		WithParams(DisableLogicalSessionCacheRefresh, SkipShardingConfigurationChecks)
+
+	if partial {
+		mongodProcess.WithRestore()
+	}
+
+	if _, err := mongodProcess.Start(ctx); err != nil {
+		return errors.Wrap(err, "unable to start mongod in special mode")
+	}
+	defer mongodProcess.Close()
+
+	mongodService, err := CreateMongodService(
+		ctx,
+		"wal-g restore",
+		mongodProcess.GetURI(),
+		10*time.Minute,
+	)
+	if err != nil {
+		return errors.Wrap(err, "unable to create mongod service")
+	}
+
+	if err = mongodService.FixMinValid(); err != nil {
+		return err
 	}
 
 	err = mongodService.Shutdown(ctx)

@@ -553,20 +553,40 @@ func (mc *MongoClient) ChangeOplogLastTimestamp(ctx context.Context, opTime mode
 
 func (mc *MongoClient) changeMinValueTimestamp(ctx context.Context, opTime models.OpTime) error {
 	minValidCol := mc.c.Database(oplogDatabaseName).Collection("replset.minvalid")
-	var minValue = struct {
-		ID bson.ObjectID  `bson:"_id,omitempty"`
+	type opTimeDoc struct {
 		TS bson.Timestamp `bson:"ts"`
 		T  int64          `bson:"t"`
+	}
+	var minValue = struct {
+		ID             bson.ObjectID  `bson:"_id,omitempty"`
+		TS             bson.Timestamp `bson:"ts"`
+		T              int64          `bson:"t"`
+		Begin          *opTimeDoc     `bson:"begin"`
+		AppliedThrough *opTimeDoc     `bson:"appliedThrough"`
 	}{}
 
 	if err := minValidCol.FindOne(ctx, bson.M{}).Decode(&minValue); err != nil {
 		return err
 	}
+	// the data files contain everything up to opTime after the replay, so the
+	// recovery start point must not stay behind it; only fields already present
+	// in the document are updated, mongod versions differ in which ones they use
+	newOpTime := opTimeDoc{
+		TS: models.BsonTimestampFromOplogTS(opTime.TS),
+		T:  opTime.Term,
+	}
+	set := bson.M{
+		"ts": newOpTime.TS,
+		"t":  newOpTime.T,
+	}
+	if minValue.Begin != nil {
+		set["begin"] = newOpTime
+	}
+	if minValue.AppliedThrough != nil {
+		set["appliedThrough"] = newOpTime
+	}
 	result, err := minValidCol.UpdateOne(ctx, bson.M{"_id": minValue.ID}, bson.M{
-		"$set": bson.M{
-			"ts": models.BsonTimestampFromOplogTS(opTime.TS),
-			"t":  opTime.Term,
-		},
+		"$set": set,
 	})
 
 	if result.ModifiedCount == 0 && result.MatchedCount > 0 {

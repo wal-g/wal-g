@@ -280,6 +280,74 @@ func (mongodService *MongodService) FixReplset(rsConfig RsConfig) error {
 	return nil
 }
 
+type minValidOpTime struct {
+	TS bson.Timestamp `bson:"ts"`
+	T  int64          `bson:"t"`
+}
+
+type minValidDoc struct {
+	ID             bson.ObjectID   `bson:"_id"`
+	Begin          *minValidOpTime `bson:"begin"`
+	AppliedThrough *minValidOpTime `bson:"appliedThrough"`
+}
+
+// FixMinValid points the replica set recovery start point (local.replset.minvalid)
+// at the last oplog entry. It must be called only when the data files are known to
+// contain every oplog entry up to the top of the oplog. Only the fields already
+// present in the document are updated: mongod versions differ in which of
+// "begin" and "appliedThrough" they use.
+//
+// Top-level "ts" and "t" are a legacy (pre-3.4) schema. Supported mongod versions
+// neither write nor read them, and they always write "appliedThrough", so a
+// document with neither nested field is not expected and is left untouched.
+func (mongodService *MongodService) FixMinValid() error {
+	ctx := mongodService.Context
+	localDatabase := mongodService.MongoClient.Database(localDB)
+
+	var lastOplogOpTime minValidOpTime
+	err := localDatabase.Collection("oplog.rs").FindOne(ctx, bson.M{},
+		options.FindOne().SetSort(bson.D{{Key: "$natural", Value: -1}})).Decode(&lastOplogOpTime)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		tracelog.InfoLogger.Println("Oplog is empty, nothing to fix in local.replset.minvalid")
+		return nil
+	} else if err != nil {
+		return errors.Wrap(err, "unable to read the last oplog entry")
+	}
+
+	var minValid minValidDoc
+	err = localDatabase.Collection("replset.minvalid").FindOne(ctx, bson.M{}).Decode(&minValid)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		tracelog.InfoLogger.Println("No document in local.replset.minvalid, nothing to fix")
+		return nil
+	} else if err != nil {
+		return errors.Wrap(err, "unable to read local.replset.minvalid")
+	}
+
+	update := bson.M{}
+	if minValid.Begin != nil {
+		update["begin"] = lastOplogOpTime
+	}
+	if minValid.AppliedThrough != nil {
+		update["appliedThrough"] = lastOplogOpTime
+	}
+	if len(update) == 0 {
+		tracelog.WarningLogger.Println("local.replset.minvalid has neither begin nor appliedThrough, nothing to fix")
+		return nil
+	}
+
+	tracelog.InfoLogger.Printf(
+		"Pointing local.replset.minvalid at the last oplog entry %s (term %d), was begin=%+v appliedThrough=%+v",
+		models.TimestampFromBson(lastOplogOpTime.TS).String(), lastOplogOpTime.T, minValid.Begin, minValid.AppliedThrough)
+
+	_, err = localDatabase.Collection("replset.minvalid").UpdateOne(ctx,
+		bson.M{"_id": minValid.ID}, bson.M{"$set": update})
+	if err != nil {
+		return errors.Wrap(err, "unable to update local.replset.minvalid")
+	}
+
+	return nil
+}
+
 func (mongodService *MongodService) FixShardIdentity(shConfig ShConfig) error {
 	ctx := mongodService.Context
 	adminDatabase := mongodService.MongoClient.Database(adminDB)
