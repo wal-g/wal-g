@@ -181,12 +181,6 @@ Example:
 
 Sends (not yet archived) binlogs to storage. Typically run in CRON.
 
-On S3, `WALG_S3_METADATA_STORAGE_CLASS` applies to backup stop sentinels,
-backup size journals, and `binlog_sentinel_005.json` written by `binlog-push`.
-When the setting is unset or empty, these writes use `WALG_S3_STORAGE_CLASS`.
-Backup payloads, binlog files, and objects written by `backup-copy` use the
-destination's regular storage class.
-
 WAL-G omits `S3_RETENTION_PERIOD` and `S3_RETENTION_MODE` for uploads of
 `binlog_sentinel_005.json`, including copies made with `--with-history`.
 Binlog and backup objects keep their configured retention. Bucket-level default
