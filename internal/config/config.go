@@ -350,7 +350,6 @@ var (
 		PgWalSize:                 "16",
 		PgWalPageSize:             "8192",
 		PgBlockSize:               "8192",
-		PgBackRestStanza:          "main",
 		PgAliveCheckInterval:      "1m",
 		FailoverStoragesCheckSize: "1mb",
 		PgDaemonWALUploadTimeout:  "60s",
