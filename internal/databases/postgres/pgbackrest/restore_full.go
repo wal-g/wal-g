@@ -58,45 +58,14 @@ func RestoreFull(ctx context.Context, repo storage.Folder, stanza, label, dest s
 	if err != nil {
 		return err
 	}
+	if err := validateFullManifest(m, label); err != nil {
+		return err
+	}
 	b := m.Section("backup")
-	if m.Section("backrest").Key("backrest-format").String() != "5" || b.Key("backup-label").String() != label || b.Key("backup-type").String() != "full" {
-		return fmt.Errorf("expected a format-5 full manifest for %s", label)
-	}
-	if b.Key("backup-block-incr").MustBool(false) || len(m.Section("target:link").Keys()) != 0 || len(m.Section("backup:target").Keys()) != 1 || !m.Section("backup:target").HasKey("pg_data") {
-		return fmt.Errorf("block incremental backups, tablespaces and links are not supported")
-	}
-	if m.Section("backup:option").Key("option-compress-type").String() != "gz" {
-		return fmt.Errorf("expected gzip compression")
-	}
 	bundled := b.Key("backup-bundle").MustBool(false)
-	raw := b.Key("backup-bundle-raw").MustBool(false)
-	files := m.Section("target:file")
-	if !files.HasKey("pg_data/global/pg_control") || !files.HasKey("pg_data/PG_VERSION") {
-		return fmt.Errorf("incomplete manifest: missing control file or PG_VERSION")
-	}
-	groups := make(map[uint64][]member)
-	for _, k := range files.Keys() {
-		name, err := localName(k.Name())
-		if err != nil {
-			return err
-		}
-		f := member{name: name}
-		if err := json.Unmarshal([]byte(k.String()), &f); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		if f.Size == nil || *f.Size < 0 || f.Offset < 0 || f.Reference != "" || f.Block != 0 || (f.ID != 0 && !bundled) || (*f.Size > 0 && len(f.Checksum) != 40) {
-			return fmt.Errorf("invalid or unsupported file entry %s", name)
-		}
-		if f.Stored == nil {
-			f.Stored = f.Size
-		}
-		if *f.Stored < 0 {
-			return fmt.Errorf("invalid stored length for %s", name)
-		}
-		if f.Mode == "" {
-			f.Mode = m.Section("target:file:default").Key("mode").String()
-		}
-		groups[f.ID] = append(groups[f.ID], f)
+	groups, err := groupManifestFiles(m, bundled)
+	if err != nil {
+		return err
 	}
 	if err := os.Mkdir(dest, 0700); err != nil {
 		return fmt.Errorf("create new data directory: %w", err)
@@ -106,7 +75,72 @@ func RestoreFull(ctx context.Context, repo storage.Folder, stanza, label, dest s
 		return err
 	}
 	defer root.Close()
-	for _, k := range m.Section("target:path").Keys() {
+	if err := restoreDirectories(root, m.Section("target:path")); err != nil {
+		return err
+	}
+	return restoreGroups(ctx, folder, root, groups, bundled, b.Key("backup-bundle-raw").MustBool(false))
+}
+
+func validateFullManifest(m *ini.File, label string) error {
+	b := m.Section("backup")
+	if m.Section("backrest").Key("backrest-format").String() != "5" ||
+		b.Key("backup-label").String() != label || b.Key("backup-type").String() != "full" {
+		return fmt.Errorf("expected a format-5 full manifest for %s", label)
+	}
+	targets := m.Section("backup:target")
+	if b.Key("backup-block-incr").MustBool(false) || len(m.Section("target:link").Keys()) != 0 ||
+		len(targets.Keys()) != 1 || !targets.HasKey("pg_data") {
+		return fmt.Errorf("block incremental backups, tablespaces and links are not supported")
+	}
+	if m.Section("backup:option").Key("option-compress-type").String() != "gz" {
+		return fmt.Errorf("expected gzip compression")
+	}
+	files := m.Section("target:file")
+	if !files.HasKey("pg_data/global/pg_control") || !files.HasKey("pg_data/PG_VERSION") {
+		return fmt.Errorf("incomplete manifest: missing control file or PG_VERSION")
+	}
+	return nil
+}
+
+func groupManifestFiles(m *ini.File, bundled bool) (map[uint64][]member, error) {
+	groups := make(map[uint64][]member)
+	defaultMode := m.Section("target:file:default").Key("mode").String()
+	for _, k := range m.Section("target:file").Keys() {
+		name, err := localName(k.Name())
+		if err != nil {
+			return nil, err
+		}
+		f := member{name: name}
+		if err := json.Unmarshal([]byte(k.String()), &f); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		if err := f.applyDefaultsAndValidate(defaultMode, bundled); err != nil {
+			return nil, err
+		}
+		groups[f.ID] = append(groups[f.ID], f)
+	}
+	return groups, nil
+}
+
+func (f *member) applyDefaultsAndValidate(defaultMode string, bundled bool) error {
+	if f.Size == nil || *f.Size < 0 || f.Offset < 0 || f.Reference != "" || f.Block != 0 ||
+		(f.ID != 0 && !bundled) || (*f.Size > 0 && len(f.Checksum) != 40) {
+		return fmt.Errorf("invalid or unsupported file entry %s", f.name)
+	}
+	if f.Stored == nil {
+		f.Stored = f.Size
+	}
+	if *f.Stored < 0 {
+		return fmt.Errorf("invalid stored length for %s", f.name)
+	}
+	if f.Mode == "" {
+		f.Mode = defaultMode
+	}
+	return nil
+}
+
+func restoreDirectories(root *os.Root, paths *ini.Section) error {
+	for _, k := range paths.Keys() {
 		if k.Name() == "pg_data" {
 			continue
 		}
@@ -118,20 +152,14 @@ func RestoreFull(ctx context.Context, repo storage.Folder, stanza, label, dest s
 			return err
 		}
 	}
+	return nil
+}
+
+func restoreGroups(ctx context.Context, folder storage.Folder, root *os.Root, groups map[uint64][]member, bundled, raw bool) error {
 	for id, group := range groups {
 		if id == 0 {
 			for _, f := range group {
-				if bundled && *f.Size == 0 {
-					err = writeMember(root, f, strings.NewReader(""))
-				} else {
-					var src io.ReadCloser
-					src, err = folder.ReadObject(ctx, "pg_data/"+f.name+".gz")
-					if err == nil {
-						err = unpack(root, f, src, false)
-						src.Close()
-					}
-				}
-				if err != nil {
+				if err := restoreLooseMember(ctx, folder, root, f, bundled); err != nil {
 					return fmt.Errorf("%s: %w", f.name, err)
 				}
 			}
@@ -148,6 +176,18 @@ func RestoreFull(ctx context.Context, repo storage.Folder, stanza, label, dest s
 		}
 	}
 	return nil
+}
+
+func restoreLooseMember(ctx context.Context, folder storage.Folder, root *os.Root, f member, bundled bool) error {
+	if bundled && *f.Size == 0 {
+		return writeMember(root, f, strings.NewReader(""))
+	}
+	src, err := folder.ReadObject(ctx, "pg_data/"+f.name+".gz")
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	return unpack(root, f, src, false)
 }
 
 // Read each bundle once in offset order. pgBackRest's "raw" gzip members
