@@ -159,6 +159,35 @@ To enable metrics publishing to [statsd](https://github.com/statsd/statsd) or [s
 
 Use this setting to add static tags (`host`, `operation`, `database`, etc) to the metrics WAL-G publishes to statsd.
 
+Set the environment variable to a JSON object with string values. Add one entry for each tag:
+
+```bash
+export WALG_STATSD_EXTRA_TAGS='{"host":"db-01","state":"replica"}'
+```
+
+In a YAML configuration file, use a mapping:
+
+```yaml
+WALG_STATSD_EXTRA_TAGS:
+  host: "db-01"
+  state: "replica"
+```
+
+WAL-G sends tags in the comma-separated StatsD format (`InfixComma`).
+Tags appear as `key=value` pairs after the metric name and before the colon, for example:
+
+```text
+walg_s3_bytes_read,host=db-01,state=replica:0|g
+```
+
+**S3 response metrics**
+
+The `walg_s3_response_` metric counts HTTP responses observed by the current
+WAL-G process, grouped by the `code` tag. The value starts over with each
+process. WAL-G exports this metric as a gauge (`|g`) and increments the value
+for the corresponding status code on each response. For example,
+`walg_s3_response_,code=200:2|g` means WAL-G received two HTTP 200 responses.
+
 If you want to make demo for testing purposes, you can use graphite service from docker-compose file.
 
 ### Profiling
