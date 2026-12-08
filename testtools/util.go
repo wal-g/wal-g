@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/wal-g/wal-g/internal"
@@ -65,8 +67,36 @@ func newMockS3API(t *testing.T) *mocks.MockAPI {
 	return api
 }
 
+type mockMultiUploadFailure struct {
+	err error
+}
+
+func (m mockMultiUploadFailure) Error() string    { return m.err.Error() }
+func (m mockMultiUploadFailure) UploadID() string { return "mock ID" }
+
+func newMockS3Uploader(t *testing.T, multiErr, err bool) *mocks.MockUploaderAPI {
+	t.Helper()
+	uploader := mocks.NewMockUploaderAPI(gomock.NewController(t))
+	upload := uploader.EXPECT().Upload(gomock.Any(), gomock.Any()).AnyTimes()
+	switch {
+	case err:
+		upload.Return(nil, errors.New("mock Upload error"))
+	case multiErr:
+		upload.Return(nil, mockMultiUploadFailure{err: errors.New("multiupload failure error")})
+	default:
+		upload.DoAndReturn(func(_ context.Context, input *awss3.PutObjectInput,
+			_ ...func(*manager.Uploader)) (*manager.UploadOutput, error) {
+			if _, err := io.Copy(io.Discard, input.Body); err != nil {
+				return nil, err
+			}
+			return &manager.UploadOutput{Location: *input.Bucket, VersionID: input.Key}, nil
+		})
+	}
+	return uploader
+}
+
 func NewMockUploader(t *testing.T, apiMultiErr, apiErr bool) internal.Uploader {
-	s3Uploader := MakeDefaultUploader(NewMockS3Uploader(apiMultiErr, apiErr, nil))
+	s3Uploader := MakeDefaultUploader(newMockS3Uploader(t, apiMultiErr, apiErr))
 	config := &s3.Config{
 		Bucket: "bucket/",
 	}

@@ -28,6 +28,8 @@ type UploaderConfig struct {
 	RetentionMode                string
 }
 
+//go:generate mockgen -destination=../../../test/mocks/mock_s3_uploader_api.go -package mocks -build_flags -mod=readonly github.com/wal-g/wal-g/pkg/storages/s3 UploaderAPI
+
 // UploaderAPI is the narrow caller-defined interface against v2's manager.Uploader.
 // v2 has no s3manageriface package.
 type UploaderAPI interface {
