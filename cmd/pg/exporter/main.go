@@ -25,6 +25,18 @@ var (
 	walgConfigPath        = flag.String("walg.config-path", "", "Path to the wal-g config file.")
 )
 
+// PostgreSQL role check, so that only the exporter next to the primary runs wal-g.
+var (
+	pgPrimaryOnly = flag.Bool("pg.primary-only", false,
+		"Run wal-g scrapes only while the local PostgreSQL is primary; stay idle otherwise, "+
+			"including when the role cannot be determined.")
+	pgDSN = flag.String("pg.dsn", "",
+		"PostgreSQL connection string for the role check. "+
+			"Empty uses the libpq environment (PGHOST, PGPORT, PGUSER, PGPASSWORD, PGPASSFILE, ...).")
+	pgRoleCheckInterval = flag.Duration("pg.role-check-interval", 15*time.Second,
+		"Interval between PostgreSQL role checks when -pg.primary-only is set.")
+)
+
 func main() {
 	flag.Parse()
 
@@ -42,6 +54,8 @@ func main() {
 			slog.Duration("verify", *verifyScrapeInterval),
 			slog.Duration("storage", *storageScrapeInterval),
 		),
+		"pg_primary_only", *pgPrimaryOnly,
+		"pg_role_check_interval", *pgRoleCheckInterval,
 	)
 
 	// Create context for graceful shutdown
@@ -60,8 +74,23 @@ func main() {
 		}
 	}
 
+	var roleChecker RoleChecker
+	if *pgPrimaryOnly {
+		if *pgRoleCheckInterval <= 0 {
+			logger.Error("-pg.role-check-interval must be positive", "value", *pgRoleCheckInterval)
+			os.Exit(1)
+		}
+		checker, err := newPgRoleChecker(*pgDSN, roleCheckTimeout(*pgRoleCheckInterval))
+		if err != nil {
+			logger.Error("Cannot configure the PostgreSQL role check", "error", err)
+			os.Exit(1)
+		}
+		roleChecker = checker
+	}
+
 	// Create and register the exporter
-	exporter := NewWalgExporter(logger, *walgPath, *backupScrapeInterval, *verifyScrapeInterval, *storageScrapeInterval, *walgConfigPath)
+	exporter := NewWalgExporter(logger, *walgPath, *backupScrapeInterval, *verifyScrapeInterval, *storageScrapeInterval, *walgConfigPath,
+		roleChecker, *pgRoleCheckInterval)
 
 	prometheus.MustRegister(exporter)
 

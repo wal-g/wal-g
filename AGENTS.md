@@ -186,6 +186,16 @@ Removing a sentinel also does not protect a restore that has already read it.
   a `mongod` restart cannot continue from the cached file list. See
   `internal/databases/mongo/binary/backup_cursor.go` and `backup.go`.
 
+## PostgreSQL exporter
+
+- With `-pg.primary-only`, a failed role check means idle, not "keep scraping".
+  An idle exporter must omit storage-derived gauges rather than export 0:
+  `walg_storage_up 0` on every replica would page. Reset scraped metrics only
+  after the scrape goroutine has returned. A wal-g run killed by its own
+  timeout is an error; one killed because the exporter went idle or shut down
+  is not (`runWalg` checks the parent context first). See
+  `cmd/pg/exporter/role.go`, `role_test.go` and `exporter_test.go`.
+
 ## Validation and handoff
 
 - MongoDB binary and Redis AOF/TS backups share `WALG_BACKUP_FILE_PART_SIZE` and
