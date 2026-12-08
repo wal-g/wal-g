@@ -270,6 +270,10 @@ To control the minimal size of a PAX file (data, `.toast`, or `.visimap`) to be 
 #### PAX deduplication age limit (Cloudberry only)
 To control the maximum possible time starting from the initial upload of a PAX file for its reuse in the following backups, use the `WALG_GP_PAXFILE_DEDUPLICATION_AGE_LIMIT`. When the limit elapses, the file is re-uploaded under a new storage key on the next backup; the previous object stays in `paxfiles/` until the backup that owns it is deleted. Smaller values therefore lead to more re-uploads and larger backups. Default value is `720h` (30 days).
 
+#### S3 Object Lock
+
+With explicit S3 compliance retention, WAL-G protects the objects needed to restore each backup through its finish time plus `S3_RETENTION_PERIOD` seconds. This includes reused AO/PAX files and the WAL needed to reach the cluster restore point. See [Greenplum Object Lock](../internal/databases/greenplum/README.versioning.md).
+
 ### ``restore-point-list``
 
 Lists currently available restore points in storage.

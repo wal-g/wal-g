@@ -90,6 +90,9 @@ func (uploader *Uploader) objectLock(ctx context.Context) (types.ObjectLockMode,
 	}
 	until := time.Now().Add(time.Second * uploader.RetentionPeriod)
 	if uploader.RetentionMode == string(types.ObjectLockModeCompliance) {
+		if deadline := storage.RetentionDeadline(ctx); !deadline.IsZero() {
+			return types.ObjectLockModeCompliance, &deadline
+		}
 		extra := storage.AdditionalRetentionFromContext(ctx)
 		if extra > 0 {
 			until = until.Add(extra)
