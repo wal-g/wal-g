@@ -3,7 +3,9 @@ package internal
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"time"
 
 	"github.com/wal-g/wal-g/internal/ioextensions"
 	"github.com/wal-g/wal-g/internal/limiters"
@@ -76,4 +78,19 @@ func (lf *LimitedFolder) CheckReadAccess(ctx context.Context) error {
 
 func (lf *LimitedFolder) WalkObjects(ctx context.Context, visit func(storage.Object) error) error {
 	return storage.WalkObjects(ctx, lf.Folder, visit)
+}
+
+func (lf *LimitedFolder) CompliancePeriod() time.Duration {
+	if retention, ok := lf.Folder.(storage.ObjectRetention); ok {
+		return retention.CompliancePeriod()
+	}
+	return 0
+}
+
+func (lf *LimitedFolder) RetainObject(ctx context.Context, key string, until time.Time) error {
+	retention, ok := lf.Folder.(storage.ObjectRetention)
+	if !ok {
+		return fmt.Errorf("storage does not support object retention")
+	}
+	return retention.RetainObject(ctx, key, until)
 }
