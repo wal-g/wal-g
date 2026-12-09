@@ -58,7 +58,7 @@ require (
 	github.com/yandex-cloud/go-genproto v0.125.0
 	github.com/yandex-cloud/go-sdk/services/kms v0.0.82
 	github.com/yandex-cloud/go-sdk/v2 v2.180.0
-	github.com/zeebo/xxh3 v1.1.0
+	github.com/zeebo/xxh3 v1.2.0
 	go.mongodb.org/mongo-driver/v2 v2.10.0
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.59.0
@@ -153,7 +153,6 @@ require (
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/jessevdk/go-flags v1.5.0 // indirect
 	github.com/jmoiron/sqlx v1.4.0 // indirect
-	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/mattn/go-runewidth v0.0.20 // indirect
