@@ -8,8 +8,8 @@ require (
 	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0
 	github.com/Azure/azure-sdk-for-go/sdk/storage/azblob v1.8.4
 	github.com/ProtonMail/go-crypto v1.5.2
-	github.com/RoaringBitmap/roaring/v2 v2.30.0
-	github.com/aliyun/alibabacloud-oss-go-sdk-v2 v1.6.1
+	github.com/RoaringBitmap/roaring/v2 v2.33.2
+	github.com/aliyun/alibabacloud-oss-go-sdk-v2 v1.6.2
 	github.com/aliyun/credentials-go v1.4.14
 	github.com/apache/cloudberry-go-libs v1.0.12-0.20260624080114-3de23e29a87a
 	github.com/aws/aws-sdk-go-v2 v1.49.0
@@ -24,7 +24,7 @@ require (
 	github.com/cenkalti/backoff/v5 v5.0.3
 	github.com/cucumber/godog v0.16.0
 	github.com/cyberdelia/lzo v1.0.0
-	github.com/go-mysql-org/go-mysql v1.16.0
+	github.com/go-mysql-org/go-mysql v1.17.0
 	github.com/gofrs/flock v0.13.2
 	github.com/google/brotli/go/cbrotli v1.2.1
 	github.com/google/uuid v1.6.0
@@ -53,19 +53,19 @@ require (
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
-	github.com/ulikunitz/xz v0.5.17
+	github.com/ulikunitz/xz v0.5.18
 	github.com/wal-g/tracelog v0.1.1
 	github.com/yandex-cloud/go-genproto v0.125.0
 	github.com/yandex-cloud/go-sdk/services/kms v0.0.82
 	github.com/yandex-cloud/go-sdk/v2 v2.180.0
 	github.com/zeebo/xxh3 v1.2.0
-	go.mongodb.org/mongo-driver/v2 v2.10.0
+	go.mongodb.org/mongo-driver/v2 v2.10.1
 	go.uber.org/mock v0.6.0
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/mod v0.43.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
 	golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da
