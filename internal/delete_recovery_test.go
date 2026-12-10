@@ -308,6 +308,64 @@ func TestRecoverySentinelFailureStopsPayloadAndLogs(t *testing.T) {
 	}
 }
 
+type recoveryWALDeleteFailure struct {
+	storage.Folder
+	walPath string
+}
+
+func (f recoveryWALDeleteFailure) GetSubFolder(key string) storage.Folder {
+	f.Folder = f.Folder.GetSubFolder(key)
+	return f
+}
+
+func (f recoveryWALDeleteFailure) DeleteObjects(ctx context.Context, objects []storage.Object) error {
+	if f.GetPath() == f.walPath {
+		return errors.New("WAL delete failed")
+	}
+	return f.Folder.DeleteObjects(ctx, objects)
+}
+
+func TestRecoveryPostgresWALDeleteFailureOnRemovalAndRetry(t *testing.T) {
+	root := fs.NewFolder(t.TempDir(), "")
+	base := root.GetSubFolder(utility.BaseBackupPath)
+	wal := root.GetSubFolder(utility.WalPath)
+	target := putPGRecovery(t, root, 1, false)
+	survivor := putPGRecovery(t, root, 2, false)
+	key := postgres.WalSegmentNo(1).GetFilename(1)
+	recoveryPut(t, wal, key, "wal")
+	journal := internal.NewEmptyJournalInfo(survivor, time.Unix(1, 0), time.Unix(2, 0), utility.WalPath)
+	require.NoError(t, journal.Upload(t.Context(), root))
+
+	fault := recoveryWALDeleteFailure{Folder: root, walPath: wal.GetPath()}
+	for _, wantStatus := range []string{"failed", "absent"} {
+		p, err := postgres.PlanRecoveryDeletion(t.Context(), fault, "default", []string{target}, true)
+		require.NoError(t, err)
+		t.Cleanup(p.Close)
+		err = p.Execute(t.Context(), true)
+		if wantStatus == "failed" {
+			require.ErrorContains(t, err, "WAL delete failed")
+		} else {
+			require.NoError(t, err)
+		}
+		require.Equal(t, wantStatus, p.Results[0].Status)
+		recoveryExists(t, base, target+utility.SentinelSuffix, false)
+		recoveryExists(t, base, target+"/metadata.json", false)
+		recoveryExists(t, wal, key, true)
+		remainingJournal, err := internal.NewJournalInfo(t.Context(), survivor, root, utility.WalPath)
+		require.NoError(t, err)
+		require.True(t, journal.PriorBackupEnd.Equal(remainingJournal.PriorBackupEnd))
+	}
+
+	p, err := postgres.PlanRecoveryDeletion(t.Context(), root, "default", []string{target}, true)
+	require.NoError(t, err)
+	t.Cleanup(p.Close)
+	require.NoError(t, p.Execute(t.Context(), true))
+	recoveryExists(t, wal, key, false)
+	updatedJournal, err := internal.NewJournalInfo(t.Context(), survivor, root, utility.WalPath)
+	require.NoError(t, err)
+	require.True(t, updatedJournal.PriorBackupEnd.IsZero())
+}
+
 func TestRecoveryJournalDoesNotReadDamagedTarget(t *testing.T) {
 	root := fs.NewFolder(t.TempDir(), "")
 	base := root.GetSubFolder(utility.BaseBackupPath)
