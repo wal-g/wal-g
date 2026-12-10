@@ -125,7 +125,7 @@ func (b *BackupInfo) IsFullBackup() bool {
 	return !strings.Contains(b.BackupName, "_D_")
 }
 
-// parentIndices finds the parent of each delta backup (-1 if it is not found or not unique)
+// parentIndices finds the parent of each delta backup in the same storage (-1 if it is not found or not unique)
 func parentIndices(backups []BackupInfo) []int {
 	parents := make([]int, len(backups))
 	for i := range backups {
@@ -137,7 +137,8 @@ func parentIndices(backups []BackupInfo) []int {
 
 		for j := range backups {
 			candidate := &backups[j]
-			if candidate.WalFileName != parentWalFile || candidate.FinishLSN > backups[i].StartLSN {
+			if j == i || candidate.StorageName != backups[i].StorageName || candidate.WalFileName != parentWalFile ||
+				candidate.FinishLSN > backups[i].StartLSN {
 				continue
 			}
 			if parents[i] != -1 {

@@ -20,6 +20,11 @@ func newBackup(name, walFile string, startLSN, finishLSN uint64) BackupInfo {
 	return BackupInfo{BackupName: name, WalFileName: walFile, StartLSN: startLSN, FinishLSN: finishLSN}
 }
 
+func inStorage(backup BackupInfo, storageName string) BackupInfo {
+	backup.StorageName = storageName
+	return backup
+}
+
 func TestParentIndices(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -76,6 +81,25 @@ func TestParentIndices(t *testing.T) {
 				newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6000028, 0x6000100),
 			},
 			expected: []int{-1, -1},
+		},
+		{
+			// backup-list shows a backup once for each storage it is in
+			name: "backups are in two storages",
+			backups: []BackupInfo{
+				inStorage(newBackup("base_"+walFile5, walFile5, 0x5000028, 0x5000100), "default"),
+				inStorage(newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6000028, 0x6000100), "default"),
+				inStorage(newBackup("base_"+walFile5, walFile5, 0x5000028, 0x5000100), "second"),
+				inStorage(newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6000028, 0x6000100), "second"),
+			},
+			expected: []int{-1, 0, -1, 2},
+		},
+		{
+			// With zero LSNs the delta backup itself matches the WAL file and the LSN of its parent
+			name: "delta backup is not its own parent",
+			backups: []BackupInfo{
+				newBackup("base_"+walFile5+"_D_"+walFile5, walFile5, 0, 0),
+			},
+			expected: []int{-1},
 		},
 	}
 
