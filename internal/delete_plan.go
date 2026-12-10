@@ -785,7 +785,8 @@ func (p *DeletionPlan) Execute(ctx context.Context, confirmed bool) (resultErr e
 		for _, s := range p.Stages {
 			if err := s.execute(ctx); err != nil {
 				if errors.Is(err, errOptionalDeleteBatch) {
-					tracelog.WarningLogger.Printf("Selected backups were already absent. Cleanup of %s in %s stopped after a failed batch (%v). Journal accounting was skipped.",
+					tracelog.WarningLogger.Printf(
+						"Selected backups were already absent. Cleanup of %s in %s stopped after a failed batch (%v). Journal accounting was skipped.",
 						s.Label, s.Folder.GetPath(), err)
 					return nil
 				}
