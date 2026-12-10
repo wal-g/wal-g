@@ -25,18 +25,20 @@ func inStorage(backup BackupInfo, storageName string) BackupInfo {
 	return backup
 }
 
-func TestParentIndices(t *testing.T) {
+func TestParentIndicesAndIsRestorable(t *testing.T) {
 	tests := []struct {
-		name     string
-		backups  []BackupInfo
-		expected []int
+		name       string
+		backups    []BackupInfo
+		parents    []int
+		restorable []bool
 	}{
 		{
 			name: "full backup has no parent",
 			backups: []BackupInfo{
 				newBackup("base_"+walFile5, walFile5, 0x5000028, 0x5000100),
 			},
-			expected: []int{-1},
+			parents:    []int{-1},
+			restorable: []bool{true},
 		},
 		{
 			name: "chain of delta backups",
@@ -45,7 +47,8 @@ func TestParentIndices(t *testing.T) {
 				newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6000028, 0x6000100),
 				newBackup("base_"+walFile7+"_D_"+walFile6, walFile7, 0x7000028, 0x7000100),
 			},
-			expected: []int{-1, 0, 1},
+			parents:    []int{-1, 0, 1},
+			restorable: []bool{true, true, true},
 		},
 		{
 			name: "delta backups made from the full backup",
@@ -54,14 +57,26 @@ func TestParentIndices(t *testing.T) {
 				newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6000028, 0x6000100),
 				newBackup("base_"+walFile7+"_D_"+walFile5, walFile7, 0x7000028, 0x7000100),
 			},
-			expected: []int{-1, 0, 0},
+			parents:    []int{-1, 0, 0},
+			restorable: []bool{true, true, true},
 		},
 		{
-			name: "parent is not in the list",
+			name: "full backup is deleted",
 			backups: []BackupInfo{
 				newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6000028, 0x6000100),
+				newBackup("base_"+walFile7+"_D_"+walFile6, walFile7, 0x7000028, 0x7000100),
 			},
-			expected: []int{-1},
+			parents:    []int{-1, 0},
+			restorable: []bool{false, false},
+		},
+		{
+			name: "delta backup in the middle of the chain is deleted",
+			backups: []BackupInfo{
+				newBackup("base_"+walFile5, walFile5, 0x5000028, 0x5000100),
+				newBackup("base_"+walFile7+"_D_"+walFile6, walFile7, 0x7000028, 0x7000100),
+			},
+			parents:    []int{-1, -1},
+			restorable: []bool{true, false},
 		},
 		{
 			// A standby does not switch WAL at the start and the end of a backup,
@@ -72,7 +87,8 @@ func TestParentIndices(t *testing.T) {
 				newBackup("base_"+walFile5+"_D_"+walFile5, walFile5, 0x5300000, 0x5400000),
 				newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6100000, 0x6200000),
 			},
-			expected: []int{-1, 0, -1},
+			parents:    []int{-1, 0, -1},
+			restorable: []bool{true, true, false},
 		},
 		{
 			name: "backup finished after the delta backup started is not its parent",
@@ -80,7 +96,8 @@ func TestParentIndices(t *testing.T) {
 				newBackup("base_"+walFile5, walFile5, 0x5000028, 0x6100000),
 				newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6000028, 0x6000100),
 			},
-			expected: []int{-1, -1},
+			parents:    []int{-1, -1},
+			restorable: []bool{true, false},
 		},
 		{
 			// backup-list shows a backup once for each storage it is in
@@ -91,7 +108,8 @@ func TestParentIndices(t *testing.T) {
 				inStorage(newBackup("base_"+walFile5, walFile5, 0x5000028, 0x5000100), "second"),
 				inStorage(newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6000028, 0x6000100), "second"),
 			},
-			expected: []int{-1, 0, -1, 2},
+			parents:    []int{-1, 0, -1, 2},
+			restorable: []bool{true, true, true, true},
 		},
 		{
 			// With zero LSNs the delta backup itself matches the WAL file and the LSN of its parent
@@ -99,82 +117,20 @@ func TestParentIndices(t *testing.T) {
 			backups: []BackupInfo{
 				newBackup("base_"+walFile5+"_D_"+walFile5, walFile5, 0, 0),
 			},
-			expected: []int{-1},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.expected, parentIndices(tt.backups))
-		})
-	}
-}
-
-func TestIsRestorable(t *testing.T) {
-	tests := []struct {
-		name     string
-		backups  []BackupInfo
-		expected []bool
-	}{
-		{
-			name: "full backup",
-			backups: []BackupInfo{
-				newBackup("base_"+walFile5, walFile5, 0x5000028, 0x5000100),
-			},
-			expected: []bool{true},
-		},
-		{
-			name: "chain of delta backups reaches the full backup",
-			backups: []BackupInfo{
-				newBackup("base_"+walFile5, walFile5, 0x5000028, 0x5000100),
-				newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6000028, 0x6000100),
-				newBackup("base_"+walFile7+"_D_"+walFile6, walFile7, 0x7000028, 0x7000100),
-			},
-			expected: []bool{true, true, true},
-		},
-		{
-			name: "full backup is deleted",
-			backups: []BackupInfo{
-				newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6000028, 0x6000100),
-				newBackup("base_"+walFile7+"_D_"+walFile6, walFile7, 0x7000028, 0x7000100),
-			},
-			expected: []bool{false, false},
-		},
-		{
-			name: "delta backup in the middle of the chain is deleted",
-			backups: []BackupInfo{
-				newBackup("base_"+walFile5, walFile5, 0x5000028, 0x5000100),
-				newBackup("base_"+walFile7+"_D_"+walFile6, walFile7, 0x7000028, 0x7000100),
-			},
-			expected: []bool{true, false},
-		},
-		{
-			name: "delta backup made from the full backup is deleted",
-			backups: []BackupInfo{
-				newBackup("base_"+walFile5, walFile5, 0x5000028, 0x5000100),
-				newBackup("base_"+walFile7+"_D_"+walFile5, walFile7, 0x7000028, 0x7000100),
-			},
-			expected: []bool{true, true},
-		},
-		{
-			name: "parent of the delta backup cannot be determined",
-			backups: []BackupInfo{
-				newBackup("base_"+walFile5, walFile5, 0x5000100, 0x5200000),
-				newBackup("base_"+walFile5+"_D_"+walFile5, walFile5, 0x5300000, 0x5400000),
-				newBackup("base_"+walFile6+"_D_"+walFile5, walFile6, 0x6100000, 0x6200000),
-			},
-			expected: []bool{true, true, false},
+			parents:    []int{-1},
+			restorable: []bool{false},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			parents := parentIndices(tt.backups)
+			require.Equal(t, tt.parents, parents)
 			restorable := make([]bool, len(tt.backups))
 			for i := range tt.backups {
 				restorable[i] = isRestorable(tt.backups, parents, i)
 			}
-			require.Equal(t, tt.expected, restorable)
+			require.Equal(t, tt.restorable, restorable)
 		})
 	}
 }
