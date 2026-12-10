@@ -97,7 +97,6 @@ func HandleWALFetch(ctx context.Context,
 	return internal.DownloadFileTo(ctx, reader, walFileName, location)
 }
 
-// TODO : unit tests
 func checkWALFileMagic(prefetched string) error {
 	file, err := os.Open(prefetched)
 	if err != nil {
