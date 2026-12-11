@@ -98,7 +98,13 @@ func (tctx *TestContext) backupMetadataContains(container string, backupId int, 
 	}
 
 	backup := backups[backupId]
-	sentinelPath := fmt.Sprintf("%s/basebackups_005/%s_backup_stop_sentinel.json", tctx.Env["WALG_S3_PREFIX"], backup)
+	sentinelPath, err := helpers.ObjectKeyFromS3Prefix(
+		tctx.Env["WALG_S3_PREFIX"], tctx.Env["S3_BUCKET"],
+		utility.BaseBackupPath, backup+utility.SentinelSuffix,
+	)
+	if err != nil {
+		return err
+	}
 	contents, err := s3client.FileContents(sentinelPath)
 	if err != nil {
 		return err

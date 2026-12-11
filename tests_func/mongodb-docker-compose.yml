@@ -2,6 +2,9 @@ networks:
     test_net:
         name: test_net_${TEST_ID}
         external: true
+configs:
+    mongodb_walg:
+        file: ./staging/mongodb-wal-g.yaml
 services:
     seaweedfs01:
         image: chrislusf/seaweedfs:4.40@sha256:52194fba4fecd0083c842158b3a902ba6e04a63619b2b0efcd08007bdb6a4602
@@ -18,9 +21,9 @@ services:
             AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
             AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
             S3_BUCKET: ${S3_BUCKET}
-        command: "mini -s3.port=9000"
+        command: ["mini", "-s3.port=${S3_PORT}"]
         healthcheck:
-            test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:9333/cluster/status && wget -S --spider http://127.0.0.1:9000 2>&1 | grep -q 'HTTP/1.1'"]
+            test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:9333/cluster/status && wget -S --spider http://127.0.0.1:${S3_PORT} 2>&1 | grep -q 'HTTP/1.1'"]
             interval: 2s
             timeout: 2s
             retries: 30
@@ -47,6 +50,11 @@ services:
         ports:
             - ${MONGO_EXPOSE_MONGOD}
             - ${EXPOSE_SSH_PORT}
+        configs:
+            - source: mongodb_walg
+              target: ${WALG_CONF_PATH}
+        environment:
+            WALG_S3_PREFIX: ${WALG_S3_PREFIX}
         env_file:
             - ${ENV_FILE}
     mongodb02:
@@ -69,5 +77,10 @@ services:
         ports:
             - ${MONGO_EXPOSE_MONGOD}
             - ${EXPOSE_SSH_PORT}
+        configs:
+            - source: mongodb_walg
+              target: ${WALG_CONF_PATH}
+        environment:
+            WALG_S3_PREFIX: ${WALG_S3_PREFIX}
         env_file:
             - ${ENV_FILE}

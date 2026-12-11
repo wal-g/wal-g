@@ -56,7 +56,6 @@ RUN chmod 700 /etc/mongodb/mongodb.keyfile && chown mongodb -R /etc/mongodb && \
     mkdir -p ${WALG_REPO} ${WALG_CONF_DIR} && \
     mkdir -p /home/mongodb/.gnupg && touch /home/mongodb/.gnupg/gpg.conf && \
     chmod -R 700 /home/mongodb/.gnupg && chown mongodb:mongodb -R /home/mongodb/.gnupg && \
-    ln --force -s /config/wal-g-${MONGO_MAJOR}.json ${WALG_CONF_DIR}/wal-g.json && \
     ln --force -s /config/gpg-key.armor ${WALG_CONF_DIR}/gpg-key.armor
 
 CMD ["supervisord", "-c", "/etc/supervisor/supervisord.conf"]
