@@ -296,7 +296,7 @@ func loadProtectedSegment(ctx context.Context, selected storage.Folder, contentI
 			return nil, err
 		}
 		if !b.ProtectionKnown || b.Problem != nil {
-			return nil, fmt.Errorf("unknown protection of segment backup %s: %v", b.Name, b.Problem)
+			return nil, fmt.Errorf("unknown protection of segment backup %s (contentID %d): %v", b.Name, contentID, b.Problem)
 		}
 		seg.backups[b.Name] = b
 	}
