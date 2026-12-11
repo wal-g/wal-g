@@ -154,8 +154,8 @@ func TestSegmentProtectionEmptyCatalogAndMissingMapping(t *testing.T) {
 	_, err := NewSegDeleteHandler(t.Context(), root, 0, DeleteArgs{}, SegDeleteTarget)
 	require.NoError(t, err)
 	populated := preflightClusterFixture(t)
-	base := populated.GetSubFolder(FormatSegmentStoragePrefix(0)).GetSubFolder(utility.BaseBackupPath)
+	base := populated.GetSubFolder(FormatSegmentStoragePrefix(1)).GetSubFolder(utility.BaseBackupPath)
 	require.NoError(t, base.DeleteObjects(t.Context(), []storage.Object{storage.NewLocalObject(firstSegBackup+utility.SentinelSuffix, time.Time{}, 0)}))
-	_, err = NewSegDeleteHandler(t.Context(), populated, 0, DeleteArgs{}, SegDeleteTarget)
-	require.ErrorContains(t, err, "missing mapped segment backup")
+	_, err = NewSegDeleteHandler(t.Context(), populated, 1, DeleteArgs{}, SegDeleteTarget)
+	require.ErrorContains(t, err, "missing mapped segment backup for contentID 1: "+firstSegBackup+" (cluster backup backup_1)")
 }

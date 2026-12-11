@@ -330,7 +330,7 @@ func associateProtectedSegment(ctx context.Context, selected storage.Folder, des
 				return nil, fmt.Errorf("unknown segment mapping for %s", b.Name)
 			}
 			if _, ok := seg.backups[name]; !ok {
-				return nil, fmt.Errorf("missing mapped segment backup %s", name)
+				return nil, fmt.Errorf("missing mapped segment backup for contentID %d: %s (cluster backup %s)", contentID, name, b.Name)
 			}
 			if err := extendSegmentProtection(ctx, selected, &cluster, meta, name, seg); err != nil {
 				return nil, err
