@@ -112,7 +112,6 @@ func RunRecoveryDeletion(ctx context.Context, options RecoveryOptions, names []s
 type DeletionMetadata struct {
 	Fields         map[string]json.RawMessage
 	Problem        error
-	CanRewrite     bool
 	dependencyRefs []string
 }
 
@@ -174,7 +173,6 @@ func decodeDeletionMetadata(data []byte, key string, dto any, dependencyFields [
 		result.Problem = fmt.Errorf("empty metadata %s", key)
 		return result
 	}
-	result.CanRewrite = true
 	if dto != nil {
 		if err := json.Unmarshal(data, dto); err != nil {
 			result.Problem = fmt.Errorf("invalid %s: %w", key, err)
