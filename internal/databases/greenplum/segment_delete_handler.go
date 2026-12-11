@@ -318,6 +318,7 @@ func loadProtectedSegment(ctx context.Context, selected storage.Folder, contentI
 	return seg, nil
 }
 
+//nolint:gocyclo // Keep the missing and retained backup cases together when resolving a segment.
 func associateProtectedSegment(ctx context.Context, selected storage.Folder, destination string, contentID int,
 	objects []internal.BackupTime, seg *deletionSegment, deletionSelection *segmentDeleteSelection) (map[string]bool, error) {
 	associated := map[string]bool{}
