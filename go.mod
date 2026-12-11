@@ -1,6 +1,6 @@
 module github.com/wal-g/wal-g
 
-go 1.27.4
+go 1.27.5
 
 require (
 	cloud.google.com/go/storage v1.71.1
@@ -63,7 +63,7 @@ require (
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.44.0

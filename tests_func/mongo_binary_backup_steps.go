@@ -312,7 +312,11 @@ func (tctx *TestContext) checkJournals(count int) error {
 		return err
 	}
 
-	contents, err := s3client.List(tctx.Context, "mongodb-backup/test_uuid/test_mongodb/basebackups_005/journal_")
+	prefix, err := helpers.ObjectKeyFromS3Prefix(tctx.Env["WALG_S3_PREFIX"], tctx.Env["S3_BUCKET"], "basebackups_005", "journal_")
+	if err != nil {
+		return err
+	}
+	contents, err := s3client.List(tctx.Context, prefix)
 	if err != nil {
 		return err
 	}
