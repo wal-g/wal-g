@@ -3,6 +3,9 @@
 Keep changes narrow and preserve backup/restore compatibility. These notes are
 review aids, not a substitute for reading the code on the branch being changed.
 
+Byzantine failures are outside the project's failure model. Do not add checks
+solely to defend against them.
+
 ## Keep these notes useful
 
 - When a task reveals a non-obvious, reusable invariant or failure mode, add or

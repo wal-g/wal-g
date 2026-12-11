@@ -3,10 +3,12 @@ package greenplum
 import (
 	"context"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 
 	"github.com/wal-g/wal-g/internal"
 	conf "github.com/wal-g/wal-g/internal/config"
+	"github.com/wal-g/wal-g/internal/databases/postgres"
 	"github.com/wal-g/wal-g/internal/multistorage"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
 	"github.com/wal-g/wal-g/utility"
@@ -20,9 +22,9 @@ type clusterTargetCopy struct {
 }
 
 type segmentTargets struct {
-	root  storage.Folder
-	id    int
-	names map[string]bool
+	root           storage.Folder
+	id             int
+	clusterBackups map[postgres.BackupInfo]bool
 }
 
 func (h *DeleteHandler) deleteTargetCopies(ctx context.Context, target internal.BackupObject) error {
@@ -104,25 +106,17 @@ func addClusterSegmentTargets(ctx context.Context, root storage.Folder, cluster 
 		return err
 	}
 	for _, meta := range sentinel.Segments {
-		segment, err := backup.GetSegmentBackup(ctx, meta.BackupID, meta.ContentID)
-		if err != nil {
-			return err
-		}
 		key := fmt.Sprintf("%s/%d", cluster.GetStorage(), meta.ContentID)
 		if groups[key] == nil {
-			groups[key] = &segmentTargets{root, meta.ContentID, map[string]bool{}}
+			groups[key] = &segmentTargets{root, meta.ContentID, make(map[postgres.BackupInfo]bool)}
 		}
-		groups[key].names[segment.Name] = true
+		groups[key].clusterBackups[postgres.BackupInfo{Name: cluster.GetBackupName(), Storage: cluster.GetStorage()}] = true
 	}
 	return nil
 }
 
 func (h *DeleteHandler) prepareTargetSegments(ctx context.Context, groups map[string]*segmentTargets) ([]*SegDeletionPlan, error) {
-	keys := make([]string, 0, len(groups))
-	for key := range groups {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(groups))
 	plans := make([]*SegDeletionPlan, len(keys))
 	concurrency, _ := conf.GetMaxConcurrency(conf.GPDeleteConcurrency)
 	preparation, prepareCtx := errgroup.WithContext(ctx)
@@ -130,15 +124,12 @@ func (h *DeleteHandler) prepareTargetSegments(ctx context.Context, groups map[st
 	for i, key := range keys {
 		preparation.Go(func() error {
 			group := groups[key]
-			handler, err := NewSegDeleteHandler(prepareCtx, group.root, group.id, h.args, SegDeleteTarget)
+			selection := &segmentDeleteSelection{clusterBackups: group.clusterBackups, segmentTargets: make(map[string]bool)}
+			handler, err := newSegDeleteHandler(prepareCtx, group.root, group.id, h.args, SegDeleteTarget, selection)
 			if err != nil {
 				return err
 			}
-			names := make([]string, 0, len(group.names))
-			for name := range group.names {
-				names = append(names, name)
-			}
-			sort.Strings(names)
+			names := slices.Sorted(maps.Keys(selection.segmentTargets))
 			plans[i], err = handler.(*SegDeleteTargetHandler).prepareTargets(prepareCtx, names)
 			return err
 		})
