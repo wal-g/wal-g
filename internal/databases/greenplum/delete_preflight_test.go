@@ -102,7 +102,7 @@ func TestOrdinaryDeletePreflightsAllSegments(t *testing.T) {
 						}
 						target, err := h.FindTargetByName(targetName)
 						require.NoError(t, err)
-						err = h.dispatchDeleteCmd(t.Context(), target, kind)
+						err = h.dispatchDeleteCmd(t.Context(), target, kind, nil)
 						require.Error(t, err)
 						require.Zero(t, writes.Load(), "preflight must stop the entire command before any storage writes")
 						entries, readErr := os.ReadDir(temporary)
@@ -134,7 +134,7 @@ func TestOrdinaryDeleteExecutesPreparedSegments(t *testing.T) {
 				}
 				target, err := h.FindTargetByName(name)
 				require.NoError(t, err)
-				require.NoError(t, h.dispatchDeleteCmd(t.Context(), target, kind))
+				require.NoError(t, h.dispatchDeleteCmd(t.Context(), target, kind, nil))
 				for id := 0; id < 2; id++ {
 					base := root.GetSubFolder(FormatSegmentStoragePrefix(id)).GetSubFolder(utility.BaseBackupPath)
 					exists, err := base.Exists(t.Context(), firstSegBackup+"/payload")

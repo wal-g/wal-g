@@ -51,11 +51,26 @@ type SegDeleteBeforeHandler struct {
 	args      DeleteArgs
 }
 
+type segmentDeleteSelection struct {
+	clusterBackups map[postgres.BackupInfo]bool
+	// Filled only for delete target, with published segment backup names.
+	segmentTargets map[string]bool
+}
+
+func (s *segmentDeleteSelection) includes(destination, cluster string, permanent bool) bool {
+	return s != nil && s.clusterBackups[postgres.BackupInfo{Name: cluster, Storage: destination}] && (!permanent || s.segmentTargets != nil)
+}
+
 func NewSegDeleteHandler(ctx context.Context, rootFolder storage.Folder, contentID int, args DeleteArgs, delType SegDeleteType,
 ) (SegDeleteHandler, error) {
+	return newSegDeleteHandler(ctx, rootFolder, contentID, args, delType, nil)
+}
+
+func newSegDeleteHandler(ctx context.Context, rootFolder storage.Folder, contentID int, args DeleteArgs,
+	delType SegDeleteType, deletionSelection *segmentDeleteSelection) (SegDeleteHandler, error) {
 	segFolder := rootFolder.GetSubFolder(FormatSegmentStoragePrefix(contentID))
 
-	permanentBackups, permanentWals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID)
+	permanentBackups, permanentWals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, deletionSelection)
 	if err != nil {
 		return nil, err
 	}
@@ -235,13 +250,13 @@ func prepareSharedCleanup(ctx context.Context, root storage.Folder, selectedBySt
 
 func GetPermanentBackupsAndWals(ctx context.Context, rootFolder storage.Folder, contentID int,
 ) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool) {
-	backups, wals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID)
+	backups, wals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, nil)
 	tracelog.ErrorLogger.FatalOnError(err)
 	return backups, wals
 }
 
 func getPermanentBackupsAndWalsChecked(ctx context.Context, root storage.Folder, contentID int,
-) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool, error) {
+	deletionSelection *segmentDeleteSelection) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool, error) {
 	objects, err := internal.GetBackups(ctx, root.GetSubFolder(utility.BaseBackupPath))
 	var empty internal.NoBackupsFoundError
 	if err != nil && !errors.As(err, &empty) {
@@ -257,7 +272,7 @@ func getPermanentBackupsAndWalsChecked(ctx context.Context, root storage.Folder,
 		if err != nil {
 			return nil, nil, err
 		}
-		associated, err := associateProtectedSegment(ctx, selected, destination, contentID, objects, seg)
+		associated, err := associateProtectedSegment(ctx, selected, destination, contentID, objects, seg, deletionSelection)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -304,7 +319,7 @@ func loadProtectedSegment(ctx context.Context, selected storage.Folder, contentI
 }
 
 func associateProtectedSegment(ctx context.Context, selected storage.Folder, destination string, contentID int,
-	objects []internal.BackupTime, seg *deletionSegment) (map[string]bool, error) {
+	objects []internal.BackupTime, seg *deletionSegment, deletionSelection *segmentDeleteSelection) (map[string]bool, error) {
 	associated := map[string]bool{}
 	for _, item := range objects {
 		if item.StorageName != destination {
@@ -329,8 +344,18 @@ func associateProtectedSegment(ctx context.Context, selected storage.Folder, des
 			if name == "" {
 				return nil, fmt.Errorf("unknown segment mapping for %s", b.Name)
 			}
-			if _, ok := seg.backups[name]; !ok {
+			_, published := seg.backups[name]
+			deleting := deletionSelection.includes(destination, b.Name, cluster.IsPermanent)
+			if !published && deleting {
+				tracelog.InfoLogger.Printf("Segment backup %s already absent (contentID %d, cluster backup %s, storage %s)",
+					name, contentID, b.Name, destination)
+				continue
+			}
+			if !published {
 				return nil, fmt.Errorf("missing mapped segment backup for contentID %d: %s (cluster backup %s)", contentID, name, b.Name)
+			}
+			if deleting && deletionSelection.segmentTargets != nil {
+				deletionSelection.segmentTargets[name] = true
 			}
 			if err := extendSegmentProtection(ctx, selected, &cluster, meta, name, seg); err != nil {
 				return nil, err
