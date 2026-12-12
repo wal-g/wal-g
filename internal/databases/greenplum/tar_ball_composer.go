@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"strconv"
 	"sync"
@@ -27,6 +28,11 @@ import (
 // So, increase queue size to reduce overall expected waiting time.
 const fileBufferMultiplier = 10
 
+type DeltaOptions struct {
+	Heap bool
+	AO   bool
+}
+
 type GpTarBallComposerMaker struct {
 	relStorageMap    ao.RelFileStorageMap
 	paxRelStorageMap pax.RelFileStorageMap
@@ -34,10 +40,11 @@ type GpTarBallComposerMaker struct {
 	TarFileSets      internal.TarFileSets
 	uploader         internal.Uploader
 	backupName       string
+	delta            DeltaOptions
 }
 
 func NewGpTarBallComposerMaker(relStorageMap ao.RelFileStorageMap, paxRelStorageMap pax.RelFileStorageMap,
-	uploader internal.Uploader, backupName string,
+	uploader internal.Uploader, backupName string, delta DeltaOptions,
 ) (*GpTarBallComposerMaker, error) {
 	return &GpTarBallComposerMaker{
 		relStorageMap:    relStorageMap,
@@ -46,19 +53,40 @@ func NewGpTarBallComposerMaker(relStorageMap ao.RelFileStorageMap, paxRelStorage
 		TarFileSets:      internal.NewRegularTarFileSets(),
 		uploader:         uploader,
 		backupName:       backupName,
+		delta:            delta,
 	}, nil
+}
+
+// The PostgreSQL bundle uses the base file list both for mtime skips and for page deltas.
+// Exclude disabled files before the directory walk, including AO files below the shared-storage threshold.
+func (maker *GpTarBallComposerMaker) filterDeltaBaseFiles(files internal.BackupFileList) {
+	if maker.delta.Heap && maker.delta.AO {
+		return
+	}
+	maps.DeleteFunc(files, func(name string, _ internal.BackupFileDescription) bool {
+		if isAO, _, _ := maker.relStorageMap.Lookup(name); isAO {
+			return !maker.delta.AO
+		}
+		if maker.delta.Heap {
+			return false
+		}
+		isPAX, _, _ := maker.paxRelStorageMap.Lookup(name)
+		return !isPAX
+	})
 }
 
 func (maker *GpTarBallComposerMaker) Make(ctx context.Context, bundle *postgres.Bundle) (internal.TarBallComposer, error) {
 	// checksums verification is not supported in Greenplum (yet)
 	// TODO: Add support for checksum verification
-	filePackerOptions := postgres.NewTarBallFilePackerOptions(false, false, false)
+	// GPDB 6 and Cloudberry store the same split LSN in page layout version 14.
+	filePackerOptions := postgres.NewTarBallFilePackerOptions(false, false, false).WithAdditionalPageLayoutVersion(14)
 
 	baseFiles, err := maker.loadBaseFiles(ctx, bundle.IncrementFromName)
 	if err != nil {
 		return nil, err
 	}
 
+	maker.filterDeltaBaseFiles(bundle.IncrementFromFiles)
 	filePacker := postgres.NewTarBallFilePacker(bundle.DeltaMap, bundle.IncrementFromLsn, maker.bundleFiles, filePackerOptions)
 	aoDedupAgeLimit, err := conf.GetDurationSetting(conf.GPAoDeduplicationAgeLimit)
 	if err != nil {
@@ -67,8 +95,9 @@ func (maker *GpTarBallComposerMaker) Make(ctx context.Context, bundle *postgres.
 
 	now := time.Now().UnixNano()
 	newAoSegFilesID := strconv.FormatInt(now, 10)
+	incrementAO := maker.delta.AO && bundle.IncrementFromName != ""
 	aoStorageUploader := ao.NewStorageUploader(
-		maker.uploader, baseFiles, bundle.Crypter, maker.bundleFiles, bundle.IncrementFromName != "", aoDedupAgeLimit, newAoSegFilesID)
+		maker.uploader, baseFiles, bundle.Crypter, maker.bundleFiles, incrementAO, aoDedupAgeLimit, newAoSegFilesID)
 
 	basePaxFiles, err := maker.loadBasePaxFiles(ctx, bundle.IncrementFromName)
 	if err != nil {

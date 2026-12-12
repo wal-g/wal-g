@@ -143,6 +143,11 @@ func ReadIncrementalFile(ctx context.Context,
 	fileSize int64,
 	lsn LSN,
 	deltaBitmap *roaring.Bitmap) (fileReader io.ReadCloser, size int64, err error) {
+	return readIncrementalFile(ctx, filePath, fileSize, lsn, deltaBitmap, 0)
+}
+
+func readIncrementalFile(ctx context.Context, filePath string, fileSize int64, lsn LSN,
+	deltaBitmap *roaring.Bitmap, additionalPageLayoutVersion uint16) (io.ReadCloser, int64, error) {
 	file, err := fsutil.OpenReadOnlyMayBeDirectIO(filePath)
 	if err != nil {
 		return nil, 0, err
@@ -154,7 +159,10 @@ func ReadIncrementalFile(ctx context.Context,
 		Closer: file,
 	}
 
-	pageReader := &IncrementalPageReader{fileReadSeekCloser, fileSize, lsn, nil, nil}
+	pageReader := &IncrementalPageReader{
+		PagedFile: fileReadSeekCloser, FileSize: fileSize, Lsn: lsn,
+		additionalPageLayoutVersion: additionalPageLayoutVersion,
+	}
 	incrementSize, err := pageReader.initialize(deltaBitmap)
 	if err != nil {
 		utility.LoggedClose(file, "")
@@ -174,7 +182,7 @@ func ReadIncrementLocations(ctx context.Context, filePath string, fileSize int64
 		Seeker: file,
 		Closer: file,
 	}
-	pageReader := &IncrementalPageReader{fileReadSeekCloser, fileSize, lsn, nil, nil}
+	pageReader := &IncrementalPageReader{PagedFile: fileReadSeekCloser, FileSize: fileSize, Lsn: lsn}
 	err = pageReader.FullScanInitialize()
 	if err != nil {
 		return nil, err

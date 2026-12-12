@@ -542,3 +542,14 @@ func (mrw *MockReadWriterAt) Size() int64 {
 func (mrw *MockReadWriterAt) Name() string {
 	return "mock_file"
 }
+
+func TestAdditionalPageLayoutVersion(t *testing.T) {
+	header := PageHeader{
+		pdLsnL: 1, pdLower: headerSize, pdUpper: headerSize, pdSpecial: uint16(DatabasePageSize),
+		pdPageSizeVersion: uint16(DatabasePageSize) | 14,
+	}
+	assert.False(t, header.isValid(0), "the PostgreSQL reader must reject layout 14")
+	assert.True(t, header.isValid(14))
+	header.pdPageSizeVersion--
+	assert.False(t, header.isValid(14), "enabling 14 must not also enable intermediate layouts")
+}
