@@ -7,7 +7,7 @@ import (
 	"github.com/wal-g/wal-g/internal/databases/postgres"
 )
 
-func NewSegBackupHandler(ctx context.Context, arguments postgres.BackupArguments) (*postgres.BackupHandler, error) {
+func NewSegBackupHandler(ctx context.Context, arguments postgres.BackupArguments, delta DeltaOptions) (*postgres.BackupHandler, error) {
 	bh, err := postgres.NewBackupHandler(ctx, arguments)
 	if err != nil {
 		return nil, err
@@ -25,7 +25,7 @@ func NewSegBackupHandler(ctx context.Context, arguments postgres.BackupArguments
 			return err
 		}
 
-		maker, err := NewGpTarBallComposerMaker(relStorageMap, paxRelStorageMap, bh.Arguments.Uploader, handler.CurBackupInfo.Name)
+		maker, err := NewGpTarBallComposerMaker(relStorageMap, paxRelStorageMap, bh.Arguments.Uploader, handler.CurBackupInfo.Name, delta)
 		if err != nil {
 			return err
 		}

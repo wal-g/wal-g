@@ -146,7 +146,7 @@ func isPageCorrupted(path string, blockNo, segmentBlockOffset uint32,
 		return false, 0, 0, nil
 	}
 
-	valid := pageHeader.isValid()
+	valid := pageHeader.isValid(0)
 	if !valid {
 		// If the pageHeader is not valid, there is no sense in proceeding with the page checking.
 		tracelog.WarningLogger.Printf("Invalid page header encountered: blockNo %d, path %s", blockNo, path)

@@ -3,14 +3,23 @@ package greenplum
 import (
 	"archive/tar"
 	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/zeebo/xxh3"
 
 	"github.com/wal-g/wal-g/internal"
+	"github.com/wal-g/wal-g/internal/compression/none"
+	conf "github.com/wal-g/wal-g/internal/config"
 	"github.com/wal-g/wal-g/internal/databases/greenplum/ao"
+	"github.com/wal-g/wal-g/internal/databases/greenplum/pax"
+	"github.com/wal-g/wal-g/internal/databases/postgres"
 	"github.com/wal-g/wal-g/internal/walparser"
 	"github.com/wal-g/wal-g/pkg/storages/memory"
 )
@@ -91,6 +100,116 @@ func TestGpTarBallComposerAddFileMTime(t *testing.T) {
 				}
 				require.Equal(t, tc.wantWait, time.Since(start))
 			})
+		})
+	}
+}
+
+func TestFilterDeltaBaseFiles(t *testing.T) {
+	const (
+		heapPath = "/base/13/100"
+		aoPath   = "/base/13/101.1"
+		paxPath  = "/base/13/102_pax/data"
+	)
+	maker := GpTarBallComposerMaker{
+		relStorageMap: ao.RelFileStorageMap{*walparser.NewBlockLocation(1663, 13, 101, 1): {}},
+		paxRelStorageMap: pax.RelFileStorageMap{
+			{SpcNode: 1663, DBNode: 13, RelFileNode: 102, Filename: "data"}: {},
+		},
+	}
+	for _, heap := range []bool{false, true} {
+		for _, aoEnabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("heap=%t/ao=%t", heap, aoEnabled), func(t *testing.T) {
+				files := internal.BackupFileList{heapPath: {}, aoPath: {}, paxPath: {}}
+				maker.delta = DeltaOptions{Heap: heap, AO: aoEnabled}
+				maker.filterDeltaBaseFiles(files)
+				_, heapInBase := files[heapPath]
+				_, aoInBase := files[aoPath]
+				require.Equal(t, heap, heapInBase)
+				require.Equal(t, aoEnabled, aoInBase)
+				require.Contains(t, files, paxPath)
+			})
+		}
+	}
+}
+
+func TestSegmentBackupWithIndependentDeltas(t *testing.T) {
+	const (
+		name     = "/base/13/101.1"
+		previous = "old"
+		current  = "old+appended"
+	)
+	t.Setenv(conf.GPAoSegSizeThreshold, "0")
+	t.Setenv(conf.GPAoDeduplicationAgeLimit, "24h")
+	t.Setenv(conf.GPPaxDeduplicationAgeLimit, "24h")
+	dir := t.TempDir()
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, []byte(current), 0600))
+	mtime := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(path, mtime, mtime))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	// An unchanged heap relation must still be packed when only AO increments are enabled.
+	const heapName = "/base/13/100"
+	heapPath := filepath.Join(dir, heapName)
+	require.NoError(t, os.WriteFile(heapPath, make([]byte, postgres.DatabasePageSize), 0600))
+	require.NoError(t, os.Chtimes(heapPath, mtime, mtime))
+	heapInfo, err := os.Stat(heapPath)
+	require.NoError(t, err)
+	for _, aoEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ao=%t", aoEnabled), func(t *testing.T) {
+			ctx := t.Context()
+			folder := memory.NewFolder("", memory.NewKVS())
+			checksum := xxh3.Hash128([]byte(previous)).Bytes()
+			parent := ao.NewFilesMetadataDTO()
+			parent.Files[name] = &ao.BackupFileDesc{
+				StoragePath: "base_D_2_aoseg", IsIncremented: true, ModCount: 2, EOF: int64(len(previous)),
+				InitialUploadTS: mtime, Checksum: fmt.Sprintf("%x", checksum),
+			}
+			require.NoError(t, internal.UploadDto(ctx, folder, parent, ao.GetFilesMetadataPath("parent")))
+			location := walparser.NewBlockLocation(1663, 13, 101, 1)
+			relations := ao.RelFileStorageMap{
+				*location: ao.NewRelFileMetadata("relation", ao.AppendOptimized, int64(len(current)), 3),
+			}
+			uploader := internal.NewRegularUploader(none.Compressor{}, folder)
+			maker, err := NewGpTarBallComposerMaker(relations, nil, uploader,
+				"child", DeltaOptions{Heap: !aoEnabled, AO: aoEnabled})
+			require.NoError(t, err)
+			lsn := postgres.LSN(1)
+			base := internal.BackupFileList{name: {}, heapName: {MTime: heapInfo.ModTime()}}
+			bundle := postgres.NewBundle(dir, nil, "parent", &lsn, base, false, 1<<20)
+			require.NoError(t, bundle.StartQueue(internal.NewStorageTarBallMaker("child", uploader)))
+			require.NoError(t, bundle.SetupComposer(ctx, maker))
+			require.NoError(t, bundle.HandleWalkedFSObject(path, info, nil))
+			require.NoError(t, bundle.HandleWalkedFSObject(heapPath, heapInfo, nil))
+			_, err = bundle.FinishTarComposer()
+			require.NoError(t, err)
+
+			require.NoError(t, bundle.FinishQueue())
+			heap, ok := bundle.GetFiles().Load(heapName)
+			require.True(t, ok)
+			require.Equal(t, !aoEnabled, heap.(internal.BackupFileDescription).IsSkipped)
+
+			var child ao.FilesMetadataDTO
+			require.NoError(t, internal.FetchDto(ctx, folder, &child, ao.GetFilesMetadataPath("child")))
+			file := child.Files[name]
+			require.NotNil(t, file)
+			require.Equal(t, aoEnabled, file.IsIncremented)
+			reader, err := folder.ReadObject(ctx, ao.StoragePath+"/"+file.StoragePath)
+			require.NoError(t, err)
+			defer reader.Close()
+			if aoEnabled {
+				restored := filepath.Join(t.TempDir(), "restored")
+				require.NoError(t, os.WriteFile(restored, []byte(previous), 0600))
+				require.NoError(t, ao.ApplyFileIncrement(restored, reader, false))
+				data, err := os.ReadFile(restored)
+				require.NoError(t, err)
+				require.Equal(t, current, string(data))
+			} else {
+				data, err := io.ReadAll(reader)
+				require.NoError(t, err)
+				require.Equal(t, current, string(data))
+			}
 		})
 	}
 }

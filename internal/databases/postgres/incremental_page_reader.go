@@ -16,14 +16,17 @@ import (
 // format version "1", signature magic number
 var IncrementFileHeader = []byte{'w', 'i', '1', SignatureMagicNumber}
 
-// IncrementalPageReader constructs difference map during initialization and than re-read file
-// Diff map may consist of 1Gb/PostgresBlockSize elements == 512Kb
+// IncrementalPageReader builds the list of blocks to include in a file increment,
+// then rereads those blocks to stream their contents.
 type IncrementalPageReader struct {
 	PagedFile ioextensions.ReadSeekCloser
 	FileSize  int64
 	Lsn       LSN
 	Next      []byte
 	Blocks    []uint32
+	// Zero keeps the standard PostgreSQL layout checks during a full scan.
+	// Greenplum and Cloudberry opt into layout 14 because it uses the same page LSN fields.
+	additionalPageLayoutVersion uint16
 }
 
 func (pageReader *IncrementalPageReader) Read(p []byte) (n int, err error) {
@@ -144,10 +147,11 @@ func (pageReader *IncrementalPageReader) WriteDiffMapToHeader(headerWriter io.Wr
 	}
 }
 
-// SelectNewValidPage checks whether page is valid and if it so, then blockNo is appended to Blocks list
+// SelectNewValidPage reports whether the page is valid for an incremental scan.
+// It records new pages and initialized pages whose LSN is at or above the base LSN.
 func (pageReader *IncrementalPageReader) SelectNewValidPage(pageBytes []byte, blockNo uint32) (valid bool) {
 	pageHeader, _ := parsePostgresPageHeader(bytes.NewReader(pageBytes))
-	valid = pageHeader.isValid()
+	valid = pageHeader.isValid(pageReader.additionalPageLayoutVersion)
 
 	isNew := false
 

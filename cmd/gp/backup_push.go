@@ -1,6 +1,7 @@
 package gp
 
 import (
+	"fmt"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -65,7 +66,10 @@ var (
 			uploader, err := internal.ConfigureUploaderToFolder(rootFolder)
 			tracelog.ErrorLogger.FatalOnError(err)
 
-			arguments := greenplum.NewBackupArguments(uploader, permanent, fullBackup, userData, prepareSegmentFwdArgs(), logsDir,
+			delta, err := readDeltaOptions()
+			tracelog.ErrorLogger.FatalOnError(err)
+			isFull := requiresFullBackup(fullBackup, delta)
+			arguments := greenplum.NewBackupArguments(uploader, permanent, isFull, userData, prepareSegmentFwdArgs(delta), logsDir,
 				segPollInterval, segPollRetries, deltaBaseSelector, countJournals, pretty, jsonOutput)
 			backupHandler, err := greenplum.NewBackupHandler(cmd.Context(), arguments)
 			tracelog.ErrorLogger.FatalOnError(err)
@@ -82,9 +86,27 @@ var (
 	countJournals     = false
 )
 
+func requiresFullBackup(requestedFull bool, delta greenplum.DeltaOptions) bool {
+	return requestedFull || (!delta.Heap && !delta.AO)
+}
+
+func readDeltaOptions() (greenplum.DeltaOptions, error) {
+	heap, err := conf.GetBoolSettingDefault(conf.GPHeapDelta, true)
+	if err != nil {
+		return greenplum.DeltaOptions{}, fmt.Errorf("%s: %w", conf.GPHeapDelta, err)
+	}
+	ao, err := conf.GetBoolSettingDefault(conf.GPAoDelta, true)
+	if err != nil {
+		return greenplum.DeltaOptions{}, fmt.Errorf("%s: %w", conf.GPAoDelta, err)
+	}
+	return greenplum.DeltaOptions{Heap: heap, AO: ao}, nil
+}
+
 // prepare arguments that are going to be forwarded to segments
-func prepareSegmentFwdArgs() []greenplum.SegmentFwdArg {
+func prepareSegmentFwdArgs(delta greenplum.DeltaOptions) []greenplum.SegmentFwdArg {
 	args := []greenplum.SegmentFwdArg{
+		{Name: conf.ToFlagName(conf.GPHeapDelta), Value: strconv.FormatBool(delta.Heap)},
+		{Name: conf.ToFlagName(conf.GPAoDelta), Value: strconv.FormatBool(delta.AO)},
 		{Name: permanentFlag, Value: strconv.FormatBool(permanent)},
 		{Name: countJournalsFlag, Value: strconv.FormatBool(countJournals)},
 	}
