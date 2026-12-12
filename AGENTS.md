@@ -188,6 +188,11 @@ Removing a sentinel also does not protect a restore that has already read it.
 
 ## Validation and handoff
 
+- For external Greenplum backups, a finished backup label belongs to one
+  stanza. The recovery boundary is the common distributed restore point
+  recorded after every component backup. The regression test is
+  `docker/gp_tests/scripts/tests/pgbackrest_full_restore.sh`.
+
 - MongoDB binary and Redis AOF/TS backups share `WALG_BACKUP_FILE_PART_SIZE` and
   `internal/fileparts`.
   A regular composer can leave partially filled tarballs queued; close them before
