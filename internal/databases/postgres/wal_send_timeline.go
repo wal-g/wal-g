@@ -100,8 +100,12 @@ type walSendTimelineSwitch struct {
 }
 
 func (s *walSendServer) readTimelineHistory(ctx context.Context, timeline uint32) ([]walSendHistoryEntry, error) {
+	return readArchiveTimelineHistory(ctx, s.reader, timeline)
+}
+
+func readArchiveTimelineHistory(ctx context.Context, reader internal.StorageFolderReader, timeline uint32) ([]walSendHistoryEntry, error) {
 	name := fmt.Sprintf("%08X.history", timeline)
-	content, err := internal.DownloadAndDecompressStorageFile(ctx, s.reader, name)
+	content, err := internal.DownloadAndDecompressStorageFile(ctx, reader, name)
 	if err != nil {
 		return nil, err
 	}
