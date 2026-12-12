@@ -90,6 +90,17 @@ Backup file names have a suffix `_0000_0000.bz`.
 
 Configure max attempts to download backup file. Default value `1`.
 
+* `WALG_S3_STORAGE_CLASS`
+
+Sets the S3 storage class for backup payloads, binlog files, and objects
+written by `backup-copy`. Defaults to `STANDARD`.
+
+* `WALG_S3_METADATA_STORAGE_CLASS`
+
+Sets the S3 storage class for backup stop sentinels, backup size journals,
+and `binlog_sentinel_005.json`. If unset or empty,
+WAL-G uses `WALG_S3_STORAGE_CLASS` from the selected S3 destination.
+
 Usage
 -----
 

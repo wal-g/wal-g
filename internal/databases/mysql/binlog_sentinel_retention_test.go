@@ -14,7 +14,7 @@ import (
 	"github.com/wal-g/wal-g/pkg/storages/s3"
 )
 
-func TestBinlogSentinelSkipsRetention(t *testing.T) {
+func TestBinlogSentinelS3UploadOptions(t *testing.T) {
 	for _, mode := range []string{"GOVERNANCE", "COMPLIANCE"} {
 		for _, operation := range []string{"upload", "copy"} {
 			t.Run(mode+"/"+operation, func(t *testing.T) {
@@ -38,15 +38,17 @@ func TestBinlogSentinelSkipsRetention(t *testing.T) {
 				}))
 				t.Cleanup(server.Close)
 				st, err := s3.ConfigureStorage(t.Context(), "s3://bucket/prefix", map[string]string{
-					"AWS_ENDPOINT":            server.URL,
-					"AWS_REGION":              "us-east-1",
-					"AWS_ACCESS_KEY_ID":       "test-key",
-					"AWS_SECRET_ACCESS_KEY":   "test-secret",
-					"AWS_S3_FORCE_PATH_STYLE": "true",
-					"S3_SKIP_VALIDATION":      "true",
-					"UPLOAD_CONCURRENCY":      "1",
-					"S3_RETENTION_PERIOD":     "604800",
-					"S3_RETENTION_MODE":       mode,
+					"AWS_ENDPOINT":              server.URL,
+					"AWS_REGION":                "us-east-1",
+					"AWS_ACCESS_KEY_ID":         "test-key",
+					"AWS_SECRET_ACCESS_KEY":     "test-secret",
+					"AWS_S3_FORCE_PATH_STYLE":   "true",
+					"S3_SKIP_VALIDATION":        "true",
+					"UPLOAD_CONCURRENCY":        "1",
+					"S3_RETENTION_PERIOD":       "604800",
+					"S3_RETENTION_MODE":         mode,
+					"S3_STORAGE_CLASS":          "STANDARD_IA",
+					"S3_METADATA_STORAGE_CLASS": "STANDARD",
 				})
 				require.NoError(t, err)
 				folder := st.RootFolder()
@@ -67,6 +69,11 @@ func TestBinlogSentinelSkipsRetention(t *testing.T) {
 				require.Contains(t, puts, sentinelPath)
 				require.Greater(t, len(puts), 1)
 				for path, headers := range puts {
+					wantClass := "STANDARD_IA"
+					if path == sentinelPath && operation == "upload" {
+						wantClass = "STANDARD"
+					}
+					require.Equal(t, wantClass, headers.Get("X-Amz-Storage-Class"), path)
 					if path == sentinelPath {
 						require.Empty(t, headers.Get("X-Amz-Object-Lock-Mode"))
 						require.Empty(t, headers.Get("X-Amz-Object-Lock-Retain-Until-Date"))
