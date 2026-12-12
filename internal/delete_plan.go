@@ -263,7 +263,12 @@ type DeletionStage struct {
 	file   *os.File
 	Count  int
 	verify func(context.Context) error
+	// WarnOnDeleteError is for optional cleanup when backups were already absent. A failed
+	// batch stops execution before any accounting based on the planned deletes.
+	WarnOnDeleteError bool
 }
+
+var errOptionalDeleteBatch = errors.New("optional deletion batch failed")
 
 type deletionObject struct {
 	Name          string
@@ -777,6 +782,12 @@ func (p *DeletionPlan) Execute(ctx context.Context, confirmed bool) (resultErr e
 		}
 		for _, s := range p.Stages {
 			if err := s.execute(ctx); err != nil {
+				if errors.Is(err, errOptionalDeleteBatch) {
+					tracelog.WarningLogger.Printf(
+						"Selected backups were already absent. Cleanup of %s in %s stopped after a failed batch (%v). Journal accounting was skipped.",
+						s.Label, s.Folder.GetPath(), err)
+					return nil
+				}
 				return fmt.Errorf("%s failed; dependent stages stopped: %w", s.Label, err)
 			}
 		}
@@ -832,9 +843,14 @@ func (s *DeletionStage) execute(ctx context.Context) error {
 		if len(batch) == 0 {
 			return nil
 		}
-		err := s.Folder.DeleteObjects(ctx, batch)
+		if err := s.Folder.DeleteObjects(ctx, batch); err != nil {
+			if s.WarnOnDeleteError && ctx.Err() == nil {
+				return fmt.Errorf("%w: %w", errOptionalDeleteBatch, err)
+			}
+			return err
+		}
 		batch = batch[:0]
-		return err
+		return nil
 	}
 	for {
 		var obj deletionObject
