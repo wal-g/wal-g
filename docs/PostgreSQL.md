@@ -158,7 +158,7 @@ WAL-G can fetch the backup that has the specific UserData (stored in backup meta
 wal-g backup-fetch /path --target-user-data "{ \"x\": [3], \"y\": 4 }"
 ```
 
-If tars listed in the backup metadata are missing in storage, WAL-G logs a warning and restores the remaining tars. To fail instead, use the `--fail-on-tars-check` flag or `WALG_FAIL_ON_TARS_CHECK` variable:
+If tars with data files listed in the backup metadata are missing in storage, WAL-G logs a warning and restores the remaining tars. To fail instead, use the `--fail-on-tars-check` flag or `WALG_FAIL_ON_TARS_CHECK` variable:
 ```bash
 wal-g backup-fetch /path LATEST --fail-on-tars-check
 ```

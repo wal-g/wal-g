@@ -44,14 +44,14 @@ func GetFetcherNew(dbDataDirectory, fileMask, restoreSpecPath string, skipRedund
 			skipRedundantTars,
 			extractProv,
 		)
-		err = deltaFetchRecursionNew(ctx, config)
+		err = deltaFetchRecursionNew(ctx, config, true)
 		tracelog.ErrorLogger.FatalfOnError("Failed to fetch backup: %v\n", err)
 	}
 }
 
 // TODO : unit tests
 // deltaFetchRecursion function composes Backup object and recursively searches for necessary base backup
-func deltaFetchRecursionNew(ctx context.Context, cfg *FetchConfig) error {
+func deltaFetchRecursionNew(ctx context.Context, cfg *FetchConfig, isRestoreTarget bool) error {
 	backup, err := NewBackupInStorage(
 		ctx,
 		cfg.rootFolder.GetSubFolder(utility.BaseBackupPath),
@@ -81,7 +81,7 @@ func deltaFetchRecursionNew(ctx context.Context, cfg *FetchConfig) error {
 			return err
 		}
 		unwrapResult, err := backup.unwrapNew(ctx, cfg.dbDataDirectory, cfg.filesToUnwrap,
-			false, cfg.skipRedundantTars, cfg.extractProv)
+			false, cfg.skipRedundantTars, isRestoreTarget, cfg.extractProv)
 		if err != nil {
 			return err
 		}
@@ -96,7 +96,7 @@ func deltaFetchRecursionNew(ctx context.Context, cfg *FetchConfig) error {
 			cfg.backup.Name,
 			*(sentinelDto.BackupStartLSN),
 			*(sentinelDto.IncrementFromLSN))
-		err = deltaFetchRecursionNew(ctx, cfg)
+		err = deltaFetchRecursionNew(ctx, cfg, false)
 		if err != nil {
 			return err
 		}
@@ -107,6 +107,6 @@ func deltaFetchRecursionNew(ctx context.Context, cfg *FetchConfig) error {
 	tracelog.InfoLogger.Printf("%s reached. Applying base backup... \n",
 		*(sentinelDto.BackupStartLSN))
 	_, err = backup.unwrapNew(ctx, cfg.dbDataDirectory, cfg.filesToUnwrap,
-		false, cfg.skipRedundantTars, cfg.extractProv)
+		false, cfg.skipRedundantTars, isRestoreTarget, cfg.extractProv)
 	return err
 }

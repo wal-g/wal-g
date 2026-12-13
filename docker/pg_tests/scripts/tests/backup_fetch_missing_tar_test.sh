@@ -69,6 +69,15 @@ expect_partial_fetch() {
   grep "tars missing in storage will not be restored" ${FETCH_OUTPUT}
 }
 
+start_restored() {
+  chmod 700 ${RESTORE_DIR}
+  echo "restore_command = 'wal-g --config=${TMP_CONFIG} wal-fetch %f %p'" >> ${RESTORE_DIR}/postgresql.auto.conf
+  touch ${RESTORE_DIR}/recovery.signal
+  pg_ctl -D ${RESTORE_DIR} -o "-p 5433 -c archive_mode=off" -w -t 180 start
+  test "$(psql -p 5433 -t -A -c "SELECT count(*) FROM pgbench_accounts" postgres)" = "$1"
+  pg_ctl -D ${RESTORE_DIR} -m fast -w stop
+}
+
 # Used only where the code of the two unpack orders differs (unwrapOld and unwrapNew,
 # GetFetcherOld and GetFetcherNew): missing tars are found by the files to extract
 # provider that both of them call.
@@ -124,6 +133,30 @@ expect_fetch_failure 1 "${FULL_BACKUP}" "missing in storage" --fail-on-tars-chec
 
 # Without --fail-on-tars-check the remaining tars are extracted with a warning.
 both_unpack_orders expect_partial_fetch "${FULL_BACKUP}"
+
+# pg_control.tar is missing while backup_label.tar is in place.
+wal-g --config=${TMP_CONFIG} backup-push ${PGDATA} --full
+BACKUP=$(latest_backup_name)
+delete_tar "${BACKUP}" 'pg_control\.tar[.a-z0-9]*'
+both_unpack_orders expect_fetch_failure 1 "${BACKUP}" "Expect pg_control archive, but not found"
+
+wal-g --config=${TMP_CONFIG} backup-push ${PGDATA} --full
+BACKUP=$(latest_backup_name)
+delete_tar "${BACKUP}" 'backup_label\.tar[.a-z0-9]*'
+both_unpack_orders expect_fetch_failure 1 "${BACKUP}" "missing in storage"
+
+# pg_control and backup_label are taken from the restored backup, not from its parent.
+wal-g --config=${TMP_CONFIG} backup-push ${PGDATA} --full
+PARENT_BACKUP=$(latest_backup_name)
+pgbench -i -s 4 postgres
+wal-g --config=${TMP_CONFIG} backup-push ${PGDATA}
+BACKUP=$(latest_backup_name)
+echo "${BACKUP}" | grep "_D_"
+delete_tar "${PARENT_BACKUP}" 'pg_control\.tar[.a-z0-9]*'
+delete_tar "${PARENT_BACKUP}" 'backup_label\.tar[.a-z0-9]*'
+both_unpack_orders expect_fetch_success "${BACKUP}" --fail-on-tars-check
+expect_fetch_success "${BACKUP}" --fail-on-tars-check --reverse-unpack --skip-redundant-tars
+start_restored 400000
 
 wal-g --config=${TMP_CONFIG} backup-push ${PGDATA} --full
 wal-g --config=${TMP_CONFIG} backup-push ${PGDATA} --full --copy-composer

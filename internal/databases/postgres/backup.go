@@ -252,7 +252,7 @@ func setTablespacePaths(spec TablespaceSpec) error {
 // check that directory is empty before unwrap
 func (backup *Backup) unwrapToEmptyDirectory(
 	ctx context.Context,
-	dbDataDirectory string, filesToUnwrap map[string]bool, createIncrementalFiles bool,
+	dbDataDirectory string, filesToUnwrap map[string]bool, createIncrementalFiles, isRestoreTarget bool,
 	extractProv ExtractProvider,
 ) error {
 	err := checkDBDirectoryForUnwrap(dbDataDirectory, *backup.SentinelDto, *backup.FilesMetadataDto)
@@ -260,14 +260,14 @@ func (backup *Backup) unwrapToEmptyDirectory(
 		return err
 	}
 
-	return backup.unwrapOld(ctx, dbDataDirectory, filesToUnwrap, createIncrementalFiles, extractProv)
+	return backup.unwrapOld(ctx, dbDataDirectory, filesToUnwrap, createIncrementalFiles, isRestoreTarget, extractProv)
 }
 
 // TODO : unit tests
 // Do the job of unpacking Backup object
 func (backup *Backup) unwrapOld(
 	ctx context.Context,
-	dbDataDirectory string, filesToUnwrap map[string]bool, createIncrementalFiles bool,
+	dbDataDirectory string, filesToUnwrap map[string]bool, createIncrementalFiles, isRestoreTarget bool,
 	extractProv ExtractProvider,
 ) error {
 	tarInterpreter, concurrentTarsToExtract, sequentialTarsToExtract, err := extractProv.Get(
@@ -276,19 +276,21 @@ func (backup *Backup) unwrapOld(
 		return err
 	}
 
-	// Check name for backwards compatibility. Will check for `pg_control` if WALG version of backup.
-	needPgControl := IsPgControlRequired(*backup)
-
-	if len(sequentialTarsToExtract) == 0 && needPgControl {
-		return newPgControlNotFoundError()
+	if isRestoreTarget {
+		if err := checkLabelTars(*backup, sequentialTarsToExtract); err != nil {
+			return err
+		}
 	}
+
+	// Check name for backwards compatibility. Will extract `pg_control` if WALG version of backup.
+	needPgControl := IsPgControlRequired(*backup)
 
 	err = internal.ExtractAll(ctx, tarInterpreter, concurrentTarsToExtract)
 	if err != nil {
 		return err
 	}
 
-	if needPgControl {
+	if needPgControl && len(sequentialTarsToExtract) > 0 {
 		err = internal.ExtractAll(ctx, tarInterpreter, sequentialTarsToExtract)
 		if err != nil {
 			return errors.Wrap(err, "failed to extract pg_control")
@@ -304,6 +306,30 @@ func IsPgControlRequired(backup Backup) bool {
 	walgBasebackupName := walleRe.FindString(backup.Name) == ""
 	needPgControl := walgBasebackupName || backup.SentinelDto.IsIncremental()
 	return needPgControl
+}
+
+// checkLabelTars checks pg_control and backup_label of the restored backup.
+// They are not required from the parents of a delta backup: their files
+// are not used, the restored backup provides them.
+func checkLabelTars(backup Backup, sequentialTars []internal.ReaderMaker) error {
+	if IsPgControlRequired(backup) && !containsTar(sequentialTars, pgControlTarRe) {
+		return newPgControlNotFoundError()
+	}
+	if backup.FilesMetadataDto == nil {
+		return nil
+	}
+	for tarName := range backup.FilesMetadataDto.TarFileSets {
+		if backupLabelTarRe.MatchString(tarName) && !containsTar(sequentialTars, backupLabelTarRe) {
+			return newMissingTarsError(backup.Name, backup.GetStorageName(), []string{tarName})
+		}
+	}
+	return nil
+}
+
+func containsTar(tars []internal.ReaderMaker, tarRe *regexp.Regexp) bool {
+	return slices.ContainsFunc(tars, func(tar internal.ReaderMaker) bool {
+		return tarRe.MatchString(tar.StoragePath())
+	})
 }
 
 func (backup *Backup) GetFilesToUnwrap(ctx context.Context, fileMask string) (map[string]bool, error) {
