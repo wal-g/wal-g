@@ -22,6 +22,7 @@ For information about pattern syntax view: https://golang.org/pkg/path/filepath/
 	reverseDeltaUnpackDescription = "Unpack delta backups in reverse order (beta feature)"
 	skipRedundantTarsDescription  = "Skip tars with no useful data (requires reverse delta unpack)"
 	targetUserDataDescription     = "Fetch storage backup which has the specified user data"
+	failOnTarsCheckDescription    = "Fail if tars in storage do not match the backup metadata, e.g. some tars are missing"
 	restoreOnlyDescription        = `[Experimental] Downloads only databases or tables specified by passed names.
 Separate parameters with comma. Use 'database' or 'database/namespace.table' as a parameter ('public' namespace can be omitted).  
 Sets reverse delta unpack & skip redundant tars options automatically. Always downloads system databases and tables.`
@@ -31,6 +32,7 @@ var fileMask string
 var restoreSpec string
 var reverseDeltaUnpack bool
 var skipRedundantTars bool
+var failOnTarsCheck bool
 var fetchTargetUserData string
 var partialRestoreArgs []string
 
@@ -65,6 +67,9 @@ var backupFetchCmd = &cobra.Command{
 		}
 		reverseDeltaUnpack = reverseDeltaUnpack || viper.GetBool(conf.UseReverseUnpackSetting)
 		skipRedundantTars = skipRedundantTars || viper.GetBool(conf.SkipRedundantTarsSetting)
+		if failOnTarsCheck {
+			viper.Set(conf.FailOnTarsCheckSetting, true)
+		}
 
 		var extractProv postgres.ExtractProvider
 
@@ -108,6 +113,8 @@ func init() {
 		false, reverseDeltaUnpackDescription)
 	backupFetchCmd.Flags().BoolVar(&skipRedundantTars, "skip-redundant-tars",
 		false, skipRedundantTarsDescription)
+	backupFetchCmd.Flags().BoolVar(&failOnTarsCheck, "fail-on-tars-check",
+		false, failOnTarsCheckDescription)
 	backupFetchCmd.Flags().StringVar(&fetchTargetUserData, "target-user-data",
 		"", targetUserDataDescription)
 	backupFetchCmd.Flags().StringSliceVar(&partialRestoreArgs, "restore-only",

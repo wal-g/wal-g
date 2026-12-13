@@ -49,6 +49,7 @@ const (
 	UseWalDeltaSetting            = "WALG_USE_WAL_DELTA"
 	UseReverseUnpackSetting       = "WALG_USE_REVERSE_UNPACK"
 	SkipRedundantTarsSetting      = "WALG_SKIP_REDUNDANT_TARS"
+	FailOnTarsCheckSetting        = "WALG_FAIL_ON_TARS_CHECK"
 	VerifyPageChecksumsSetting    = "WALG_VERIFY_PAGE_CHECKSUMS"
 	VerifyPageChecksumsRetry      = "WALG_VERIFY_PAGE_CHECKSUMS_RETRY"
 	StoreAllCorruptBlocksSetting  = "WALG_STORE_ALL_CORRUPT_BLOCKS"
@@ -290,6 +291,7 @@ var (
 		PgWalFullScanInterval:        "5s",
 		UseReverseUnpackSetting:      "false",
 		SkipRedundantTarsSetting:     "false",
+		FailOnTarsCheckSetting:       "false",
 		VerifyPageChecksumsSetting:   "false",
 		VerifyPageChecksumsRetry:     "true",
 		StoreAllCorruptBlocksSetting: "false",
@@ -426,6 +428,7 @@ var (
 		NameStreamRestoreCmd:          true,
 		UseReverseUnpackSetting:       true,
 		SkipRedundantTarsSetting:      true,
+		FailOnTarsCheckSetting:        true,
 		VerifyPageChecksumsSetting:    true,
 		VerifyPageChecksumsRetry:      true,
 		StoreAllCorruptBlocksSetting:  true,

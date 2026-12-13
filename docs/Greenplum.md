@@ -128,6 +128,8 @@ WAL-G can also fetch the latest backup:
 wal-g backup-fetch LATEST --restore-config=/path/to/restore_cfg.json --config=/path/to/config.yaml
 ```
 
+If tars listed in the backup metadata are missing in storage, the segment fetch logs a warning and restores the remaining tars.
+
 ### ``copy``
 
 Copies a cluster backup, every coordinator/segment backup chain, and the WAL required for its cluster restore point without transforming payload objects:
