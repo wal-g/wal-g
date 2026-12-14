@@ -85,7 +85,9 @@ func UploadBinlogSentinel(ctx context.Context, folder storage.Folder, sentinelDt
 		return internal.NewSentinelMarshallingError(sentinelName, err)
 	}
 
-	return folder.PutObject(storage.WithoutRetention(ctx), sentinelName, bytes.NewReader(dtoBody))
+	ctx = storage.WithoutRetention(ctx)
+	ctx = storage.WithMetadataStorageClass(ctx)
+	return folder.PutObject(ctx, sentinelName, bytes.NewReader(dtoBody))
 }
 
 func GetBinlogPreviousGTIDs(filename string, flavor string) (mysql.GTIDSet, error) {
