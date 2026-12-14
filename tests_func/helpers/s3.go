@@ -8,6 +8,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,24 +137,30 @@ func (cl *S3Client) RequireObject(key string) error {
 type S3Storage struct {
 	ctx    context.Context
 	host   string
+	port   string
 	bucket string
+	prefix string
 	access string
 	secret string
 	client *S3Client
 }
 
-func NewS3Storage(ctx context.Context, host, bucket, access, secret string) *S3Storage {
-	return &S3Storage{ctx: ctx, host: host, bucket: bucket, access: access, secret: secret}
+func NewS3Storage(ctx context.Context, host, port, bucket, prefix, access, secret string) *S3Storage {
+	return &S3Storage{ctx: ctx, host: host, port: port, bucket: bucket, prefix: prefix, access: access, secret: secret}
 }
 
 func (s *S3Storage) Client() (*S3Client, error) {
 	if s.client == nil {
+		containerPort, err := strconv.Atoi(s.port)
+		if err != nil {
+			return nil, fmt.Errorf("invalid S3 port: %w", err)
+		}
 		s3Host, err := DockerContainer(s.ctx, s.host)
 		if err != nil {
 			return nil, err
 		}
 
-		host, port, err := ExposedPort(*s3Host, S3PORT)
+		host, port, err := ExposedPort(*s3Host, containerPort)
 		if err != nil {
 			return nil, err
 		}
@@ -196,8 +203,11 @@ func (s *S3Storage) Archives() ([]Archive, error) {
 		return nil, err
 	}
 
-	// TODO: remove hardcoded path
-	keys, err := cl.List(s.ctx, "mongodb-backup/test_uuid/test_mongodb/oplog_005/")
+	prefix, err := ObjectKeyFromS3Prefix(s.prefix, s.bucket, "oplog_005")
+	if err != nil {
+		return nil, err
+	}
+	keys, err := cl.List(s.ctx, prefix+"/")
 	if err != nil {
 		return nil, err
 	}
