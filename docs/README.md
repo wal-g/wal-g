@@ -243,7 +243,9 @@ For **PostgreSQL**, ``delete retain`` and ``delete before`` order backups using 
 if ``FULL`` is specified, keep ``%number%`` full backups and everything in the middle. If with ``--after`` flag is used keep
 $number$ the most recent backups and backups made after ``%name|time%`` (including).
 
-``before`` [FIND_FULL] %name%
+Both ``--after`` and ``before`` accept RFC3339 timestamps with a timezone. WAL-G interprets ``YYYY-MM-DDTHH:MM:SS`` and ``YYYY-MM-DD HH:MM:SS`` in its local timezone.
+
+``before`` [FIND_FULL] %name|time%
 
 If `FIND_FULL` is specified, WAL-G will calculate minimum backup needed to keep all deltas alive. If ``FIND_FULL`` is not specified, and call can produce orphaned deltas, the call will fail with the list.
 

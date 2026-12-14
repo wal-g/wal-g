@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/wal-g/wal-g/internal"
 	"github.com/wal-g/wal-g/internal/databases/postgres"
 	"github.com/wal-g/wal-g/internal/multistorage"
@@ -385,4 +386,20 @@ func makeTestPermanentFunc(permanentBackups, permanentWals map[postgres.Permanen
 	return func(object storage.Object) bool {
 		return postgres.IsPermanent(object.GetName(), multistorage.GetStorage(object), permanentBackups, permanentWals)
 	}
+}
+
+func TestFindTargetRetainAfter_DocumentedTimestampWithoutTimezone(t *testing.T) {
+	cutoff := time.Date(2019, 12, 12, 12, 12, 12, 0, time.Local)
+	mockFolder := createMockFolderWithTime(t, cutoff.Add(-2*time.Minute))
+	deleteHandler := newTestDeleteHandler(t.Context(), mockFolder, lessByTime)
+
+	want, err := deleteHandler.FindTargetRetainAfterTime(1, cutoff, internal.NoDeleteModifier)
+	require.NoError(t, err)
+	require.NotNil(t, want)
+	require.Equal(t, "base_000000010000000000000002", want.GetName())
+
+	got, err := deleteHandler.FindTargetRetainAfter(1, "2019-12-12T12:12:12", internal.NoDeleteModifier)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, want.GetName(), got.GetName())
 }
