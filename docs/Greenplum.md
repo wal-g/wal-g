@@ -87,16 +87,12 @@ Restoration process will automatically fetch all necessary deltas and base backu
 
 Delta computation is based on ModTime of file system and LSN number of pages in datafiles for heap relations and on ModCount + EOF combination for AO/AOCS relations.
 
-Greenplum supports two independent boolean settings for delta backups.
-Both default to `true`.
-The coordinator forwards its effective settings to each segment.
+* `WALG_GP_AO_DELTA` (default: `true`)
 
-* `WALG_GP_HEAP_DELTA=false` packs ordinary tar files in full, including unchanged heap files.
-* `WALG_GP_AO_DELTA=false` disables increments for AO and AOCS files, including those below `WALG_GP_AOSEG_SIZE_THRESHOLD`.
-  Unchanged complete objects in shared AO storage remain eligible for deduplication.
-
-Disabling both options produces a full backup.
-Existing full-backup conditions, including `--full`, still take precedence.
+Set this option to `false` on the coordinator to disable AO and AOCS increments on every segment.
+Changed AO files are stored in full, including files below `WALG_GP_AOSEG_SIZE_THRESHOLD`.
+Unchanged complete objects in shared AO storage remain eligible for deduplication.
+Heap relations follow the usual delta backup rules.
 
 ##### Create a backup with heap-only deltas
 
@@ -104,7 +100,6 @@ Run the following command on the coordinator to enable heap deltas and disable A
 
 ```bash
 WALG_DELTA_MAX_STEPS=1 \
-WALG_GP_HEAP_DELTA=true \
 WALG_GP_AO_DELTA=false \
 wal-g backup-push --config=/path/to/config.yaml
 ```

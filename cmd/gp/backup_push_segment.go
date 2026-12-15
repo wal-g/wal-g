@@ -46,7 +46,7 @@ var (
 				userDataRaw = viper.GetString(conf.SentinelUserDataSetting)
 			}
 
-			delta, isFull, err := readSegmentBackupMode(fullBackup, deltaFromName, deltaFromUserData)
+			aoDelta, err := readAODelta()
 			tracelog.ErrorLogger.FatalOnError(err)
 			deltaBaseSelector, err := internal.NewDeltaBaseSelector(
 				deltaFromName, deltaFromUserData, postgres.NewGenericMetaFetcher())
@@ -62,25 +62,16 @@ var (
 
 			arguments := postgres.NewBackupArguments(uploader, dataDirectory, utility.BaseBackupPath,
 				permanent, verifyPageChecksums,
-				isFull, storeAllCorruptBlocks,
+				fullBackup || (deltaFromName == "" && deltaFromUserData == ""), storeAllCorruptBlocks,
 				tarBallComposerType, greenplum.NewSegDeltaBackupConfigurator(deltaBaseSelector),
 				userData, viper.GetBool(conf.WithoutFilesMetadataSetting), countJournals, false, false)
 
-			backupHandler, err := greenplum.NewSegBackupHandler(cmd.Context(), arguments, delta)
+			backupHandler, err := greenplum.NewSegBackupHandler(cmd.Context(), arguments, aoDelta)
 			tracelog.ErrorLogger.FatalOnError(err)
 			backupHandler.HandleBackupPush(cmd.Context())
 		},
 	}
 )
-
-func readSegmentBackupMode(requestedFull bool, baseName, baseUserData string) (greenplum.DeltaOptions, bool, error) {
-	delta, err := readDeltaOptions()
-	if err != nil {
-		return greenplum.DeltaOptions{}, false, err
-	}
-	hasBase := baseName != "" || baseUserData != ""
-	return delta, !hasBase || requiresFullBackup(requestedFull, delta), nil
-}
 
 func init() {
 	// Since this is a utility command, it should not be exposed to the end user.

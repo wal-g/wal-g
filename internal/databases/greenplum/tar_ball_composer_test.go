@@ -18,7 +18,7 @@ import (
 	"github.com/wal-g/wal-g/internal/compression/none"
 	conf "github.com/wal-g/wal-g/internal/config"
 	"github.com/wal-g/wal-g/internal/databases/greenplum/ao"
-	"github.com/wal-g/wal-g/internal/databases/greenplum/pax"
+
 	"github.com/wal-g/wal-g/internal/databases/postgres"
 	"github.com/wal-g/wal-g/internal/walparser"
 	"github.com/wal-g/wal-g/pkg/storages/memory"
@@ -104,41 +104,12 @@ func TestGpTarBallComposerAddFileMTime(t *testing.T) {
 	}
 }
 
-func TestFilterDeltaBaseFiles(t *testing.T) {
-	const (
-		heapPath = "/base/13/100"
-		aoPath   = "/base/13/101.1"
-		paxPath  = "/base/13/102_pax/data"
-	)
-	maker := GpTarBallComposerMaker{
-		relStorageMap: ao.RelFileStorageMap{*walparser.NewBlockLocation(1663, 13, 101, 1): {}},
-		paxRelStorageMap: pax.RelFileStorageMap{
-			{SpcNode: 1663, DBNode: 13, RelFileNode: 102, Filename: "data"}: {},
-		},
-	}
-	for _, heap := range []bool{false, true} {
-		for _, aoEnabled := range []bool{false, true} {
-			t.Run(fmt.Sprintf("heap=%t/ao=%t", heap, aoEnabled), func(t *testing.T) {
-				files := internal.BackupFileList{heapPath: {}, aoPath: {}, paxPath: {}}
-				maker.delta = DeltaOptions{Heap: heap, AO: aoEnabled}
-				maker.filterDeltaBaseFiles(files)
-				_, heapInBase := files[heapPath]
-				_, aoInBase := files[aoPath]
-				require.Equal(t, heap, heapInBase)
-				require.Equal(t, aoEnabled, aoInBase)
-				require.Contains(t, files, paxPath)
-			})
-		}
-	}
-}
-
-func TestSegmentBackupWithIndependentDeltas(t *testing.T) {
+func TestSegmentBackupAODelta(t *testing.T) {
 	const (
 		name     = "/base/13/101.1"
 		previous = "old"
 		current  = "old+appended"
 	)
-	t.Setenv(conf.GPAoSegSizeThreshold, "0")
 	t.Setenv(conf.GPAoDeduplicationAgeLimit, "24h")
 	t.Setenv(conf.GPPaxDeduplicationAgeLimit, "24h")
 	dir := t.TempDir()
@@ -149,15 +120,25 @@ func TestSegmentBackupWithIndependentDeltas(t *testing.T) {
 	require.NoError(t, os.Chtimes(path, mtime, mtime))
 	info, err := os.Stat(path)
 	require.NoError(t, err)
-	// An unchanged heap relation must still be packed when only AO increments are enabled.
+	// An unchanged heap relation can use its base with either AO setting.
 	const heapName = "/base/13/100"
 	heapPath := filepath.Join(dir, heapName)
 	require.NoError(t, os.WriteFile(heapPath, make([]byte, postgres.DatabasePageSize), 0600))
 	require.NoError(t, os.Chtimes(heapPath, mtime, mtime))
 	heapInfo, err := os.Stat(heapPath)
 	require.NoError(t, err)
-	for _, aoEnabled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("ao=%t", aoEnabled), func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		aoDelta   bool
+		threshold string
+	}{
+		{"shared full", false, "0"},
+		{"shared delta", true, "0"},
+		{"tar full", false, "1024"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(conf.GPAoSegSizeThreshold, tc.threshold)
+			aoEnabled := tc.aoDelta
 			ctx := t.Context()
 			folder := memory.NewFolder("", memory.NewKVS())
 			checksum := xxh3.Hash128([]byte(previous)).Bytes()
@@ -173,10 +154,14 @@ func TestSegmentBackupWithIndependentDeltas(t *testing.T) {
 			}
 			uploader := internal.NewRegularUploader(none.Compressor{}, folder)
 			maker, err := NewGpTarBallComposerMaker(relations, nil, uploader,
-				"child", DeltaOptions{Heap: !aoEnabled, AO: aoEnabled})
+				"child", aoEnabled)
 			require.NoError(t, err)
 			lsn := postgres.LSN(1)
-			base := internal.BackupFileList{name: {}, heapName: {MTime: heapInfo.ModTime()}}
+			base := internal.BackupFileList{heapName: {MTime: heapInfo.ModTime()}}
+			if tc.threshold != "0" {
+				// The prior tar contains the small AO file at the same mtime.
+				base[name] = internal.BackupFileDescription{MTime: info.ModTime()}
+			}
 			bundle := postgres.NewBundle(dir, nil, "parent", &lsn, base, false, 1<<20)
 			require.NoError(t, bundle.StartQueue(internal.NewStorageTarBallMaker("child", uploader)))
 			require.NoError(t, bundle.SetupComposer(ctx, maker))
@@ -188,8 +173,16 @@ func TestSegmentBackupWithIndependentDeltas(t *testing.T) {
 			require.NoError(t, bundle.FinishQueue())
 			heap, ok := bundle.GetFiles().Load(heapName)
 			require.True(t, ok)
-			require.Equal(t, !aoEnabled, heap.(internal.BackupFileDescription).IsSkipped)
+			require.True(t, heap.(internal.BackupFileDescription).IsSkipped)
 
+			if tc.threshold != "0" {
+				file, ok := bundle.GetFiles().Load(name)
+				require.True(t, ok)
+				desc := file.(internal.BackupFileDescription)
+				require.False(t, desc.IsSkipped)
+				require.False(t, desc.IsIncremented)
+				return
+			}
 			var child ao.FilesMetadataDTO
 			require.NoError(t, internal.FetchDto(ctx, folder, &child, ao.GetFilesMetadataPath("child")))
 			file := child.Files[name]

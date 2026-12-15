@@ -28,11 +28,6 @@ import (
 // So, increase queue size to reduce overall expected waiting time.
 const fileBufferMultiplier = 10
 
-type DeltaOptions struct {
-	Heap bool
-	AO   bool
-}
-
 type GpTarBallComposerMaker struct {
 	relStorageMap    ao.RelFileStorageMap
 	paxRelStorageMap pax.RelFileStorageMap
@@ -40,11 +35,11 @@ type GpTarBallComposerMaker struct {
 	TarFileSets      internal.TarFileSets
 	uploader         internal.Uploader
 	backupName       string
-	delta            DeltaOptions
+	aoDelta          bool
 }
 
 func NewGpTarBallComposerMaker(relStorageMap ao.RelFileStorageMap, paxRelStorageMap pax.RelFileStorageMap,
-	uploader internal.Uploader, backupName string, delta DeltaOptions,
+	uploader internal.Uploader, backupName string, aoDelta bool,
 ) (*GpTarBallComposerMaker, error) {
 	return &GpTarBallComposerMaker{
 		relStorageMap:    relStorageMap,
@@ -53,26 +48,8 @@ func NewGpTarBallComposerMaker(relStorageMap ao.RelFileStorageMap, paxRelStorage
 		TarFileSets:      internal.NewRegularTarFileSets(),
 		uploader:         uploader,
 		backupName:       backupName,
-		delta:            delta,
+		aoDelta:          aoDelta,
 	}, nil
-}
-
-// The PostgreSQL bundle uses the base file list both for mtime skips and for page deltas.
-// Exclude disabled files before the directory walk, including AO files below the shared-storage threshold.
-func (maker *GpTarBallComposerMaker) filterDeltaBaseFiles(files internal.BackupFileList) {
-	if maker.delta.Heap && maker.delta.AO {
-		return
-	}
-	maps.DeleteFunc(files, func(name string, _ internal.BackupFileDescription) bool {
-		if isAO, _, _ := maker.relStorageMap.Lookup(name); isAO {
-			return !maker.delta.AO
-		}
-		if maker.delta.Heap {
-			return false
-		}
-		isPAX, _, _ := maker.paxRelStorageMap.Lookup(name)
-		return !isPAX
-	})
 }
 
 func (maker *GpTarBallComposerMaker) Make(ctx context.Context, bundle *postgres.Bundle) (internal.TarBallComposer, error) {
@@ -86,7 +63,14 @@ func (maker *GpTarBallComposerMaker) Make(ctx context.Context, bundle *postgres.
 		return nil, err
 	}
 
-	maker.filterDeltaBaseFiles(bundle.IncrementFromFiles)
+	if !maker.aoDelta {
+		// Small AO files go through the tar packer. Exclude AO files from its base
+		// before the directory walk can skip them by mtime or select a page delta.
+		maps.DeleteFunc(bundle.IncrementFromFiles, func(name string, _ internal.BackupFileDescription) bool {
+			isAO, _, _ := maker.relStorageMap.Lookup(name)
+			return isAO
+		})
+	}
 	filePacker := postgres.NewTarBallFilePacker(bundle.DeltaMap, bundle.IncrementFromLsn, maker.bundleFiles, filePackerOptions)
 	aoDedupAgeLimit, err := conf.GetDurationSetting(conf.GPAoDeduplicationAgeLimit)
 	if err != nil {
@@ -95,7 +79,7 @@ func (maker *GpTarBallComposerMaker) Make(ctx context.Context, bundle *postgres.
 
 	now := time.Now().UnixNano()
 	newAoSegFilesID := strconv.FormatInt(now, 10)
-	incrementAO := maker.delta.AO && bundle.IncrementFromName != ""
+	incrementAO := maker.aoDelta && bundle.IncrementFromName != ""
 	aoStorageUploader := ao.NewStorageUploader(
 		maker.uploader, baseFiles, bundle.Crypter, maker.bundleFiles, incrementAO, aoDedupAgeLimit, newAoSegFilesID)
 
