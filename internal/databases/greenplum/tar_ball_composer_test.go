@@ -112,7 +112,7 @@ func TestSegmentBackupAODelta(t *testing.T) {
 	)
 	t.Setenv(conf.GPAoDeduplicationAgeLimit, "24h")
 	t.Setenv(conf.GPPaxDeduplicationAgeLimit, "24h")
-	dir := t.TempDir()
+	dir := filepath.ToSlash(t.TempDir())
 	path := filepath.Join(dir, name)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	require.NoError(t, os.WriteFile(path, []byte(current), 0600))
