@@ -22,7 +22,8 @@ func (header *PageHeader) lsn() LSN {
 }
 
 //nolint:staticcheck
-func (header *PageHeader) isValid() bool {
+func (header *PageHeader) isValid(additionalLayout uint16) bool {
+	version := header.pdPageSizeVersion & 0xFF
 	return !((header.pdFlags&validFlags) != header.pdFlags ||
 		header.pdLower < headerSize ||
 		header.pdLower > header.pdUpper ||
@@ -30,7 +31,7 @@ func (header *PageHeader) isValid() bool {
 		int64(header.pdSpecial) > DatabasePageSize ||
 		(header.lsn() == invalidLsn) ||
 		int64(header.pdPageSizeVersion&0xFF00) != DatabasePageSize ||
-		int64(header.pdPageSizeVersion&0xFF) > layoutVersion)
+		(version > layoutVersion && version != additionalLayout))
 }
 
 func (header *PageHeader) isNew() bool {
