@@ -1,7 +1,5 @@
 # WAL-G for MySQL
 
-**Interface of MySQL and MariaDB now is unstable**
-
 You can use wal-g as a tool for encrypting, compressing MySQL backups and push/fetch them to/from storage without saving it on your filesystem.
 
 Configuration
@@ -422,7 +420,7 @@ Here's typical wal-g configuration for that case:
  WALG_STREAM_CREATE_COMMAND="mariabackup --backup --stream=xbstream --datadir=/var/lib/mysql"                                                                                                                               
  WALG_STREAM_RESTORE_COMMAND="mbstream -x -C /var/lib/mysql"                                                                                                                       
  WALG_MYSQL_BACKUP_PREPARE_COMMAND="mariabackup --prepare --target-dir=/var/lib/mysql"                                                                                              
- WALG_MYSQL_BINLOG_REPLAY_COMMAND='mysqlbinlog --stop-datetime="$WALG_MYSQL_BINLOG_END_TS" "$WALG_MYSQL_CURRENT_BINLOG" | mysql'
+ WALG_MYSQL_BINLOG_REPLAY_COMMAND='mariadb-binlog --gtid-strict-mode --stop-datetime="$WALG_MYSQL_BINLOG_END_TS" ${WALG_MYSQL_BINLOG_START_POSITION:+--start-position="$WALG_MYSQL_BINLOG_START_POSITION"} "$WALG_MYSQL_CURRENT_BINLOG" | mariadb'
 ```
 
 For the restore procedure you have to do similar things to [what the offical docs says about full backup and restore](https://mariadb.com/kb/en/full-backup-and-restore-with-mariabackup/):
@@ -431,17 +429,14 @@ For the restore procedure you have to do similar things to [what the offical doc
 * fetch and prepare desired backup using `wal-g backup-fetch "backup_name"`
 * after the previous step you might have to fix file permissions: `chown -R mysql:mysql /var/lib/mysql`
 * start mariadb
-* WAL-G doesn't support automatic PITR for MariaDB. There are 2 possible workarounds:
-  * You can configure restored database to replicate from your master, so it will be able to catch up (follow the [official docs](https://mariadb.com/kb/en/setting-up-a-replication-slave-with-mariabackup/#gtids))
-  * You can manually replay events with binlog and position:
+* in case of you have replication and GTID enabled: set `gtid_slave_pos` to value from `/var/lib/mysql/xtrabackup_binlog_info`, using
 ```bash
-wal-g binlog-fetch --since [backup name | LATEST]
-# Get binlog-name, position and GTIDs:
-tail -n 1 < /var/lib/mysql/xtrabackup_binlog_info
-# eg 'mysql-bin.000005	385	0-1-5763'
-# then replay it manually:
-mysql -e "STOP ALL SLAVES; SET GLOBAL gtid_slave_pos='$gtids';"
-mysqlbinlog --stop-datetime="some point in time" --start-position [position above] [all binlogs starting from thouse we seen above] | mysql --user XXX --host YYY [other options]
+gtids=$(tail -n 1 < /var/lib/mysql/xtrabackup_binlog_info | awk '{print $3}')
+mariadb -e "STOP ALL SLAVES; SET GLOBAL gtid_slave_pos='$gtids';"
+```
+* for PITR, replay binlogs with
+```bash
+wal-g binlog-replay --since "backup_name" --until "2006-01-02T15:04:05Z"
 ```
 
 ### MariaDB - using with `mysqldump`
