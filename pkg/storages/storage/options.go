@@ -54,3 +54,16 @@ func MetadataStorageClassRequested(ctx context.Context) bool {
 	requested, _ := ctx.Value(metadataStorageClassKey{}).(bool)
 	return requested
 }
+
+// WithSkipRetainedDeletion allows cleanup to defer deletion of S3 objects whose
+// retention is still active. Other deletion errors remain fatal.
+func WithSkipRetainedDeletion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipRetainedDeletionKey{}, true)
+}
+
+type skipRetainedDeletionKey struct{}
+
+func SkipRetainedDeletionFromContext(ctx context.Context) bool {
+	skip, _ := ctx.Value(skipRetainedDeletionKey{}).(bool)
+	return skip
+}
