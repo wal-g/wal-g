@@ -49,6 +49,10 @@ func loadAWSConfig(ctx context.Context, cfg *Config) (aws.Config, []func(*s3.Opt
 		config.WithRetryer(newRetryerFunc(cfg)),
 	}
 
+	if cfg.SharedConfigFile != "" {
+		loadOpts = append(loadOpts, config.WithSharedConfigFiles([]string{cfg.SharedConfigFile}))
+	}
+
 	requestChecksumCalculation, err := parseRequestChecksumCalculation(cfg.RequestChecksumCalculation)
 	if err != nil {
 		return aws.Config{}, nil, err
@@ -69,8 +73,11 @@ func loadAWSConfig(ctx context.Context, cfg *Config) (aws.Config, []func(*s3.Opt
 		loadOpts = append(loadOpts, config.WithUseDualStackEndpoint(aws.DualStackEndpointStateEnabled))
 	}
 
-	if cfg.LogLevel == "DEVEL" {
+	switch cfg.LogLevel {
+	case "DEVEL":
 		loadOpts = append(loadOpts, config.WithClientLogMode(aws.LogRequest|aws.LogResponse|aws.LogRetries))
+	case "RETRIES":
+		loadOpts = append(loadOpts, config.WithClientLogMode(aws.LogRetries))
 	}
 
 	awsCfg, err := config.LoadDefaultConfig(ctx, loadOpts...)
@@ -184,6 +191,8 @@ func applyYCSessionToken(awsCfg *aws.Config, cfg *Config) ([]func(*s3.Options), 
 func buildHTTPClient(cfg *Config, tlsServerName string) (aws.HTTPClient, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = cfg.RequestTimeout
+	transport.MaxIdleConnsPerHost = cfg.MaxIdleConnsPerHost
+	transport.MaxIdleConns = max(transport.MaxIdleConns, cfg.MaxIdleConnsPerHost)
 
 	if tlsServerName != "" {
 		if transport.TLSClientConfig == nil {

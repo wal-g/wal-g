@@ -81,8 +81,8 @@ func runDeleteTarget(cmd *cobra.Command, args []string) {
 	tracelog.ErrorLogger.FatalOnError(err)
 
 	backupName := args[0]
-	backupSelector, err := internal.NewBackupNameSelector(backupName, true) //todo: add selection by userdata
-	tracelog.ErrorLogger.PrintOnError(err)
+	backupSelector, err := mysql.NewTargetBackupSelector("", backupName) //todo: add selection by userdata
+	tracelog.ErrorLogger.FatalOnError(err)
 
 	deleteHandler.HandleDeleteTarget(cmd.Context(), backupSelector, confirmed, findFullBackup)
 
@@ -132,7 +132,7 @@ func runDeleteRetain(cmd *cobra.Command, args []string) {
 }
 
 func init() {
-	recoveryDelete.AddFlags(deleteTargetCmd)
+	recoveryDelete.AddFlagsWithoutLogs(deleteTargetCmd)
 	cmd.AddCommand(deleteCmd)
 	deleteCmd.AddCommand(deleteBeforeCmd, deleteRetainCmd, deleteEverythingCmd, deleteTargetCmd)
 	deleteCmd.PersistentFlags().BoolVar(&confirmed, internal.ConfirmFlag, false, "Confirms backup deletion")

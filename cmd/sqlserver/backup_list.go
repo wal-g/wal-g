@@ -4,6 +4,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/wal-g/tracelog"
 	"github.com/wal-g/wal-g/internal"
+	"github.com/wal-g/wal-g/internal/databases/sqlserver"
 	"github.com/wal-g/wal-g/utility"
 )
 
@@ -18,7 +19,7 @@ var backupListCmd = &cobra.Command{
 		storage, err := internal.ConfigureStorage(cmd.Context())
 		tracelog.ErrorLogger.FatalOnError(err)
 		// todo: implement pretty and json logic
-		internal.HandleDefaultBackupList(cmd.Context(), storage.RootFolder().GetSubFolder(utility.BaseBackupPath), false, false)
+		sqlserver.Backups.HandleBackupList(cmd.Context(), storage.RootFolder().GetSubFolder(utility.BaseBackupPath), false, false)
 	},
 }
 

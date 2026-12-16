@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -19,12 +20,15 @@ type UploaderConfig struct {
 	MaxPartSize                  int
 	AutoPartSize                 bool
 	StorageClass                 string
+	MetadataStorageClass         string
 	ServerSideEncryption         string
 	ServerSideEncryptionCustomer string
 	ServerSideEncryptionKMSID    string
 	RetentionPeriod              int
 	RetentionMode                string
 }
+
+//go:generate mockgen -destination=../../../test/mocks/mock_s3_uploader_api.go -package mocks -build_flags -mod=readonly github.com/wal-g/wal-g/pkg/storages/s3 UploaderAPI
 
 // UploaderAPI is the narrow caller-defined interface against v2's manager.Uploader.
 // v2 has no s3manageriface package.
@@ -49,6 +53,7 @@ func createUploader(s3Client *s3.Client, config *UploaderConfig) (*Uploader, err
 	)
 	uploader.partSize = int64(config.MaxPartSize)
 	uploader.autoPartSize = config.AutoPartSize
+	uploader.metadataStorageClass = config.MetadataStorageClass
 	return uploader, nil
 }
 
@@ -60,6 +65,7 @@ type Uploader struct {
 	SSECustomerKey       string
 	SSEKMSKeyID          string
 	StorageClass         string
+	metadataStorageClass string
 	RetentionMode        string
 	RetentionPeriod      time.Duration
 }
@@ -80,18 +86,32 @@ func NewUploader(uploaderAPI UploaderAPI, serverSideEncryption, sseCustomerKey, 
 	}
 }
 
-func (uploader *Uploader) createUploadInput(bucket, path string, content io.Reader) *s3.PutObjectInput {
+func (uploader *Uploader) objectLock(ctx context.Context) (types.ObjectLockMode, *time.Time) {
+	if storage.SkipRetentionFromContext(ctx) || uploader.RetentionPeriod == defaultDisabledRetentionPeriod {
+		return "", nil
+	}
+	until := time.Now().Add(time.Second * uploader.RetentionPeriod)
+	if uploader.RetentionMode == string(types.ObjectLockModeCompliance) {
+		extra := storage.AdditionalRetentionFromContext(ctx)
+		if extra > 0 {
+			until = until.Add(extra)
+		}
+	}
+	return types.ObjectLockMode(uploader.RetentionMode), &until
+}
+
+func (uploader *Uploader) createUploadInput(ctx context.Context, bucket, path string, content io.Reader) *s3.PutObjectInput {
+	defaultClass := uploader.StorageClass
+	if storage.MetadataStorageClassRequested(ctx) {
+		defaultClass = cmp.Or(uploader.metadataStorageClass, defaultClass)
+	}
 	uploadInput := &s3.PutObjectInput{
 		Bucket:       aws.String(bucket),
 		Key:          aws.String(path),
 		Body:         content,
-		StorageClass: types.StorageClass(uploader.StorageClass),
+		StorageClass: types.StorageClass(cmp.Or(storage.StorageClassFromContext(ctx), defaultClass)),
 	}
-	if uploader.RetentionPeriod != defaultDisabledRetentionPeriod {
-		mytime := time.Now().Add(time.Second * uploader.RetentionPeriod)
-		uploadInput.ObjectLockMode = types.ObjectLockMode(uploader.RetentionMode)
-		uploadInput.ObjectLockRetainUntilDate = &mytime
-	}
+	uploadInput.ObjectLockMode, uploadInput.ObjectLockRetainUntilDate = uploader.objectLock(ctx)
 
 	if uploader.serverSideEncryption != "" {
 		if uploader.SSECustomerKey != "" {
@@ -113,7 +133,7 @@ func (uploader *Uploader) createUploadInput(bucket, path string, content io.Read
 }
 
 func (uploader *Uploader) upload(ctx context.Context, bucket, path string, content io.Reader) error {
-	input := uploader.createUploadInput(bucket, path, content)
+	input := uploader.createUploadInput(ctx, bucket, path, content)
 	if !uploader.autoPartSize {
 		_, err := uploader.uploaderAPI.Upload(ctx, input)
 		return errors.Wrapf(err, "failed to upload '%s' to bucket '%s'", path, bucket)

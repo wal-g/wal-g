@@ -61,6 +61,79 @@ func TestDeleteTargetPreservesOtherStoragesAndSkippedFolders(t *testing.T) {
 	}
 }
 
+func TestDeleteTargetAllowsPermanentButSweepsProtectIt(t *testing.T) {
+	const permanentName = "base_000000010000000000000001"
+	const otherName = "base_000000010000000000000002"
+	isPermanent := func(object storage.Object) bool {
+		return strings.Contains(object.GetName(), permanentName)
+	}
+	assertDeleted := func(t *testing.T, folder storage.Folder) {
+		t.Helper()
+		for _, key := range []string{permanentName + utility.SentinelSuffix, permanentName + "/part_1"} {
+			exists, err := folder.Exists(t.Context(), utility.BaseBackupPath+key)
+			require.NoError(t, err)
+			require.False(t, exists, "%s should be deleted", key)
+		}
+	}
+	assertProtected := func(t *testing.T, folder storage.Folder) {
+		t.Helper()
+		for _, key := range []string{permanentName + utility.SentinelSuffix, permanentName + "/part_2"} {
+			exists, err := folder.Exists(t.Context(), utility.BaseBackupPath+key)
+			require.NoError(t, err)
+			require.True(t, exists, "%s should be protected", key)
+		}
+	}
+	newFolder := func() storage.Folder {
+		folder := memory.NewFolder("repository/", memory.NewKVS())
+		for _, name := range []string{permanentName, otherName} {
+			require.NoError(t, folder.PutObject(t.Context(),
+				utility.BaseBackupPath+name+utility.SentinelSuffix, strings.NewReader("{}")))
+		}
+		require.NoError(t, folder.PutObject(t.Context(), utility.BaseBackupPath+permanentName+"/part_1", strings.NewReader("data")))
+		require.NoError(t, folder.PutObject(t.Context(), utility.BaseBackupPath+permanentName+"/part_2", strings.NewReader("data")))
+		require.NoError(t, folder.PutObject(t.Context(), utility.BaseBackupPath+otherName+"/part_1", strings.NewReader("data")))
+		return folder
+	}
+	newBackups := func() []BackupObject {
+		backups := []BackupObject{}
+		for _, name := range []string{permanentName, otherName} {
+			backups = append(backups, storedDeleteBackup{
+				DefaultBackupObject{storage.NewLocalObject(name+utility.SentinelSuffix, time.Time{}, 0)}, "default"})
+		}
+		return backups
+	}
+	less := func(a, b storage.Object) bool { return a.GetName() < b.GetName() }
+
+	t.Run("target", func(t *testing.T) {
+		folder, backups := newFolder(), newBackups()
+		handler := NewDeleteHandler(folder, backups, less, IsPermanentFunc(isPermanent))
+		target, err := handler.FindTargetByName(permanentName)
+		require.NoError(t, err)
+		require.NoError(t, handler.DeleteTarget(t.Context(), target, true, false, func(string) bool { return true }))
+		assertDeleted(t, folder)
+		exists, err := folder.Exists(t.Context(), utility.BaseBackupPath+otherName+utility.SentinelSuffix)
+		require.NoError(t, err)
+		require.True(t, exists, "unrelated backup must be kept")
+	})
+
+	t.Run("before", func(t *testing.T) {
+		folder, backups := newFolder(), newBackups()
+		handler := NewDeleteHandler(folder, backups, less, IsPermanentFunc(isPermanent))
+		target, err := handler.FindTargetByName(otherName)
+		require.NoError(t, err)
+		require.NoError(t, handler.DeleteBeforeTarget(t.Context(), target, true))
+		assertProtected(t, folder)
+	})
+
+	t.Run("where", func(t *testing.T) {
+		folder, backups := newFolder(), newBackups()
+		handler := NewDeleteHandler(folder, backups, less, IsPermanentFunc(isPermanent))
+		require.NoError(t, handler.DeleteWhere(t.Context(), true,
+			func(object storage.Object) bool { return true }, func(string) bool { return true }))
+		assertProtected(t, folder)
+	})
+}
+
 func CreateMockStorageFolder(ctx context.Context) storage.Folder {
 	var folder = memory.NewFolder("in_memory/", memory.NewKVS())
 	subFolder := folder.GetSubFolder("basebackups_005/")
@@ -289,6 +362,88 @@ func TestFindTargetBeforeForbiddenModifier(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			target, err := createDeleteBeforeHandler().FindTargetBefore(tc.beforeStr, FullDeleteModifier)
+			assert.ErrorAs(t, err, &utility.ForbiddenActionError{})
+			assert.Nil(t, target)
+		})
+	}
+}
+
+func TestFindTargetRetainAfter(t *testing.T) {
+	atTime := func(minutes int) string {
+		return deleteBeforeBaseTime.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
+	}
+
+	testCases := []struct {
+		name           string
+		retentionCount int
+		afterStr       string
+		modifier       int
+		expected       string
+	}{
+		{"retain and name point to the same backup", 2, "base_003", NoDeleteModifier, "base_003"},
+		{"name is older than retained backups", 1, "base_002_D_001", NoDeleteModifier, "base_002_D_001"},
+		{"retained backups are older than name", 3, "base_004_D_003", NoDeleteModifier, "base_002_D_001"},
+		{"retain more than exists", 10, "base_003", NoDeleteModifier, "base_003"},
+		{"unknown name", 1, "base_999", NoDeleteModifier, "base_004_D_003"},
+		{"FULL skips delta backups", 2, "base_003", FullDeleteModifier, "base_001"},
+		{"FULL with name of delta backup", 1, "base_002_D_001", FullDeleteModifier, "base_003"},
+		{"FULL with no full backup after name", 1, "base_004_D_003", FullDeleteModifier, "base_003"},
+		{"FIND_FULL", 1, "base_004_D_003", FindFullDeleteModifier, "base_003"},
+		{"time of delta backup", 1, atTime(120), NoDeleteModifier, "base_002_D_001"},
+		{"time between backups", 1, atTime(150), NoDeleteModifier, "base_003"},
+		{"retained backups are older than time", 3, atTime(240), NoDeleteModifier, "base_002_D_001"},
+		{"FULL with time of delta backup", 1, atTime(120), FullDeleteModifier, "base_003"},
+		{"FULL with no full backup after time", 1, atTime(240), FullDeleteModifier, "base_003"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, err := createDeleteBeforeHandler().FindTargetRetainAfter(tc.retentionCount, tc.afterStr, tc.modifier)
+			assert.NoError(t, err)
+			require.NotNil(t, target)
+			assert.Equal(t, tc.expected, target.GetName())
+		})
+	}
+}
+
+func TestFindTargetRetainAfterNothingToDelete(t *testing.T) {
+	testCases := []struct {
+		name     string
+		afterStr string
+	}{
+		{"unknown name", "base_999"},
+		{"time after all backups", deleteBeforeBaseTime.Add(5 * time.Hour).Format(time.RFC3339)},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, err := createDeleteBeforeHandler().FindTargetRetainAfter(10, tc.afterStr, NoDeleteModifier)
+			assert.NoError(t, err)
+			assert.Nil(t, target)
+		})
+	}
+}
+
+func TestFindTargetRetainAfterNoBackups(t *testing.T) {
+	handler := CreateMockDeleteHandler([]BackupObject{}, nil)
+
+	target, err := handler.FindTargetRetainAfter(1, "base_001", NoDeleteModifier)
+	assert.NoError(t, err)
+	assert.Nil(t, target)
+}
+
+func TestFindTargetRetainAfterForbiddenModifier(t *testing.T) {
+	testCases := []struct {
+		name     string
+		afterStr string
+	}{
+		{"by name", "base_003"},
+		{"by time", deleteBeforeBaseTime.Format(time.RFC3339)},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			target, err := createDeleteBeforeHandler().FindTargetRetainAfter(1, tc.afterStr, ForceDeleteModifier)
 			assert.ErrorAs(t, err, &utility.ForbiddenActionError{})
 			assert.Nil(t, target)
 		})

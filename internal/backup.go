@@ -123,6 +123,7 @@ func UploadDto(ctx context.Context, folder storage.Folder, dto interface{}, path
 	go func() {
 		_ = w.CloseWithError(jsonv2.MarshalWrite(w, dto, json.DefaultOptionsV1()))
 	}()
+	ctx = storage.WithMetadataStorageClass(ctx)
 	return folder.PutObject(ctx, path, r)
 }
 

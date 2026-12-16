@@ -13,6 +13,7 @@ import (
 type ExecuteOptions struct {
 	MaxRetries             *int
 	Concurrency            int
+	StatConcurrency        int
 	UseServerSideCopy      bool
 	ServerSideCopyFallback bool
 	OverwriteConflicts     bool
@@ -25,13 +26,18 @@ func OptionsFromConfigs(source, destination *viper.Viper) (ExecuteOptions, error
 	if err != nil {
 		return ExecuteOptions{}, err
 	}
-	concurrency, err := configuredCopyConcurrency(source)
+	concurrency, err := configuredConcurrency(source, conf.CopyConcurrency)
+	if err != nil {
+		return ExecuteOptions{}, err
+	}
+	statConcurrency, err := configuredConcurrency(source, conf.CopyStatConcurrency)
 	if err != nil {
 		return ExecuteOptions{}, err
 	}
 	return ExecuteOptions{
 		MaxRetries:             &retries,
 		Concurrency:            concurrency,
+		StatConcurrency:        statConcurrency,
 		UseServerSideCopy:      rawCopyConfigEligible(source) && rawCopyConfigEligible(destination),
 		ServerSideCopyFallback: source.GetBool(conf.ServerSideCopyFallback) || destination.GetBool(conf.ServerSideCopyFallback),
 		OverwriteConflicts:     disasterCopyEnabled(source, destination),
@@ -57,11 +63,11 @@ func configuredCopyRetries(source *viper.Viper) (int, error) {
 	return retries, nil
 }
 
-func configuredCopyConcurrency(source *viper.Viper) (int, error) {
-	value := sourceOrMainSetting(source, conf.CopyConcurrency)
+func configuredConcurrency(source *viper.Viper, setting string) (int, error) {
+	value := sourceOrMainSetting(source, setting)
 	concurrency, err := strconv.Atoi(value)
 	if err != nil || concurrency < conf.MinAllowedConcurrency {
-		return 0, fmt.Errorf("%s must be a positive integer, got %q", conf.CopyConcurrency, value)
+		return 0, fmt.Errorf("%s must be a positive integer, got %q", setting, value)
 	}
 	return concurrency, nil
 }
@@ -77,13 +83,21 @@ func (o ExecuteOptions) copyRetries() (int, error) {
 }
 
 func (o ExecuteOptions) copyConcurrency() (int, error) {
-	if o.Concurrency == 0 {
-		return configuredCopyConcurrency(nil)
+	return optionConcurrency(o.Concurrency, conf.CopyConcurrency)
+}
+
+func (o ExecuteOptions) copyStatConcurrency() (int, error) {
+	return optionConcurrency(o.StatConcurrency, conf.CopyStatConcurrency)
+}
+
+func optionConcurrency(concurrency int, setting string) (int, error) {
+	if concurrency == 0 {
+		return configuredConcurrency(nil, setting)
 	}
-	if o.Concurrency < conf.MinAllowedConcurrency {
-		return 0, fmt.Errorf("%s must be a positive integer, got %d", conf.CopyConcurrency, o.Concurrency)
+	if concurrency < conf.MinAllowedConcurrency {
+		return 0, fmt.Errorf("%s must be a positive integer, got %d", setting, concurrency)
 	}
-	return o.Concurrency, nil
+	return concurrency, nil
 }
 
 func disasterCopyEnabled(source, destination *viper.Viper) bool {

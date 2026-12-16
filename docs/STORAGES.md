@@ -25,6 +25,10 @@ Set this variable along with `AWS_ROLE_SESSION_NAME` if you are using [AWS IAM](
 
 Specifies the name to attach to the role session. Useful only when `AWS_ROLE_ARN` is set.
 
+* `AWS_CONFIG_FILE`
+
+Path to the AWS shared config file, `~/.aws/config` by default. Can be set in individual storage configs, for example to use different `credential_process` settings in the `--from` and `--to` configs of `wal-g copy`. `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, including values inherited from the main config or environment, take precedence over credentials from this file.
+
 * `AWS_REGION`
 (e.g. `us-west-2`)
 
@@ -67,6 +71,11 @@ Controls S3 response checksum validation for all supported databases. Accepts `W
 
 To configure the S3 storage class used for backup files, use `WALG_S3_STORAGE_CLASS`. By default, WAL-G uses the "STANDARD" storage class. Other supported values include "STANDARD_IA" for Infrequent Access and "REDUCED_REDUNDANCY" for Reduced Redundancy.
 
+* `WALG_S3_METADATA_STORAGE_CLASS`
+
+Sets the S3 storage class for backup metadata uploads. If unset or empty, WAL-G
+uses `WALG_S3_STORAGE_CLASS`.
+
 * `WALG_S3_MAX_PART_SIZE`
 
 Sets the S3 multipart upload part size in bytes. When it is not set and the input size is known, WAL-G selects at least 20 MiB and increases the part size when necessary to keep that object within S3's 10,000-part limit. Storage-to-storage copy passes the inventoried source-object size to the uploader, and seekable inputs are measured without reading them. Unknown-size inputs, such as newly compressed backup streams, remain direct streaming uploads with the 20 MiB default; WAL-G does not create temporary files. Set this option explicitly to use a fixed part size for every upload.
@@ -87,6 +96,10 @@ To configure AWS KMS key for client-side encryption and decryption. By default, 
 
 To configure AWS KMS key for client-side encryption and decryption. By default, no encryption is used. (AWS_REGION or WALG_CSE_KMS_REGION required to be set when using AWS KMS key client-side encryption)
 
+* `WALG_S3_LOG_LEVEL`
+
+Controls AWS SDK logging. Set to `RETRIES` to log request retries, or `DEVEL` to log HTTP requests, HTTP responses and retries. Unset by default; other values leave SDK debug logging disabled. Values are case-sensitive.
+
 * `WALG_S3_RANGE_BATCH_ENABLED`
 
 Set to TRUE to resume interrupted S3 downloads from the last byte read using HTTP Range requests. Disabled by default. Resumed requests retain SSE-C headers and the original object version or ETag when supplied by S3; inconsistent ranges or changed objects fail the read.
@@ -101,7 +114,11 @@ Limits additional attempts for each S3 request. Default is 15 (at most 16 total 
 
 * `WALG_S3_RESPONSE_HEADER_TIMEOUT`
 
-Sets the timeout for waiting for response headers from S3 in seconds. Default is 0 (no timeout).
+Sets the timeout for waiting for response headers from S3 in seconds. Default is 0 (no timeout). Go starts this timer only after the entire request, including its body, has been written. It bounds waiting for response headers, not a stalled upload, response-body read, or the whole WAL-G operation across retries.
+
+* `WALG_S3_MAX_IDLE_CONNS_PER_HOST`
+
+Limits the number of idle keep-alive connections that WAL-G keeps for reuse for each S3 host (for each node address with `S3_ENDPOINT_SOURCE`). Default is 256; the value must be a positive integer. WAL-G does not open connections in advance: when more connections become idle than the limit allows, the extra connections are closed, and later requests open new TCP and TLS connections. Idle connections are closed after 90 seconds. Each storage, including each failover storage, has its own connection pool, and its total idle connection limit is raised to at least this value.
 
 * `S3_MIN_THROTTLING_RETRY_DELAY`
 

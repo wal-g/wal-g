@@ -372,7 +372,8 @@ func (bh *BackupHandler) SetComposerInitFunc(initFunc func(ctx context.Context, 
 func configureTarBallComposer(ctx context.Context, bh *BackupHandler, tarBallComposerType TarBallComposerType) error {
 	maker, err := NewTarBallComposerMaker(ctx, tarBallComposerType, bh.Workers.QueryRunner,
 		bh.Arguments.Uploader, bh.CurBackupInfo.Name,
-		NewTarBallFilePackerOptions(bh.Arguments.verifyPageChecksums, bh.Arguments.storeAllCorruptBlocks),
+		NewTarBallFilePackerOptions(bh.Arguments.verifyPageChecksums, bh.Arguments.storeAllCorruptBlocks,
+			viper.GetBool(conf.VerifyPageChecksumsRetry)),
 		bh.Arguments.withoutFilesMetadata)
 	if err != nil {
 		return err
@@ -806,6 +807,7 @@ func (bh *BackupHandler) uploadExtendedMetadata(ctx context.Context, meta Extend
 		return internal.NewSentinelMarshallingError(metaFile, err)
 	}
 	tracelog.DebugLogger.Printf("Uploading metadata file (%s):\n%s", metaFile, dtoBody)
+	ctx = storage.WithMetadataStorageClass(ctx)
 	return bh.Arguments.Uploader.Upload(ctx, metaFile, bytes.NewReader(dtoBody))
 }
 

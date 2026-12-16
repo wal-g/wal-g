@@ -252,7 +252,7 @@ With this flag, WAL-G disables PostgreSQL's own archive wait when stopping a loc
 wal-g backup-push $PGDATA --wait-for-archive
 ```
 
-``backup-push`` can also be run with the ``--permanent`` flag, which will mark the backup as permanent and prevent it from being removed when running ``delete``.
+``backup-push`` can also be run with the ``--permanent`` flag, which will mark the backup as permanent and prevent it from being removed by retention-based deletion.
 
 #### Journal size (WAL volume) accounting
 
@@ -409,6 +409,10 @@ To enable verification of the page checksums during the backup-push, use the `--
 },
 ...
 ```
+
+If you take the backup from a standby, make sure `full_page_writes` is enabled on the primary. Without it torn pages are neither detected nor repaired on filesystems where an 8KB write can be split, such as ext4 or XFS.
+
+A page with a bad checksum is read a second time before it is reported: if it changed between the two reads, PostgreSQL was writing it, and the WAL holds a full page image that recovery replays. Set `WALG_VERIFY_PAGE_CHECKSUMS_RETRY=false` to report such a page at once. This only makes sense with `full_page_writes = off` on a filesystem where torn writes cannot happen, such as ZFS: there a page that keeps changing is corrupt rather than torn, and the re-read would hide it.
 
 ### ``wal-fetch``
 
@@ -602,19 +606,19 @@ Notes:
 * `SHOW data_directory_mode` and `SHOW wal_segment_size` support stock
   `pg_receivewal`. Set `WALG_TEST_PG_BIN` to a PostgreSQL `bin` directory to run
   the opt-in stock-client and real-standby tests in `TestWalSend*`. Docker CI
-  runs them with the race detector on PostgreSQL 14–18 via
+  runs them with the race detector on PostgreSQL 14–19 via
   `docker/pg_tests/scripts/tests/wal_send_stock_clients_test.sh`.
   `TestWalSendCLIStandby` additionally requires `WALG_TEST_WALG_BIN` and
   `WALG_TEST_CLI_CONFIG` (a self-contained S3 or filesystem config with a PGP key).
   It runs backup/restore and streaming through the CLI with encrypted LZ4 WAL;
   Docker CI supplies the S3 service via `wal_send_cli_test.sh` and repeats the
-  CLI recovery with 64 MiB WAL on PostgreSQL 14–18. Regular unit CI also checks
+  CLI recovery with 64 MiB WAL on PostgreSQL 14–19. Regular unit CI also checks
   64 MiB prefetch and the WAL filename rollover at `1/0`.
 
 
 ### ``backup-mark``
 
-Backups can be marked as permanent to prevent them from being removed when running ``delete``. Backup permanence can be altered via this command by passing in the name of the backup (retrievable via `wal-g backup-list --pretty --detail --json`), which will mark the named backup and all previous related backups as permanent. The reverse is also possible by providing the `-i` flag.
+Backups can be marked as permanent to prevent them from being removed when running retention-based deletion. Backup permanence can be altered via this command by passing in the name of the backup (retrievable via `wal-g backup-list --pretty --detail --json`), which will mark the named backup and all previous related backups as permanent. The reverse is also possible by providing the `-i` flag.
 
 ```bash
 wal-g backup-mark example-backup -i
@@ -662,6 +666,10 @@ wal-g catchup-send ${PGDATA_PRIMARY} hostname:1337
 ### ``copy``
 
 This command copies restorable backup closures between storages without decrypting, decompressing, recompressing, or re-encrypting their payload objects. Existing destination objects with the same path and size are skipped. For example, `wal-g copy --from=config_from.json --to=config_to.json` copies all backups and their exact-restore WAL.
+
+Planning lists selected backup payload prefixes and the WAL directory, not the
+entire source storage. Destination checks use HEAD/stat only for planned keys.
+WAL/history discovery still enumerates the WAL directory, which can be large.
 
 `--with-history` synchronizes continuous WAL from the selected backup recovery point through the latest archived WAL visible when the command starts. The command is resumable: run it again later to add newly archived WAL without retransferring existing immutable objects.
 
@@ -750,7 +758,14 @@ retry a failed foreground request immediately.
 
 Next WAL names are predicted arithmetically and checked for `.ready` status. A bounded,
 streaming directory scan handles gaps and periodically revisits failures and late ready
-files. Directory passes are separated by at least five seconds. Storage selection is repeated for each new upload
+files. Lower WAL filenames are preferred, extending sequential discovery before a farther
+listed WAL. Known failed uploads are retried before newer WALs once their retry delay
+expires. After each lookahead batch, the daemon checks the next batch before retrying
+later WALs. Other workers can continue past an upload that is still running or waiting
+for retry; completion order is not guaranteed.
+When directory reconciliation is due, the daemon drains its current bounded batch
+before extending sequential lookahead again, including during an open directory pass.
+Directory passes are separated by at least five seconds. Storage selection is repeated for each new upload
 using the existing multi-storage health cache; in-flight uploads are not moved between
 storages. Standalone `wal-push` and WAL delta mode retain their batch lifecycle.
 

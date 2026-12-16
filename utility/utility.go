@@ -25,7 +25,8 @@ func LoggedClose(c io.Closer, errmsg string) {
 	if errmsg == "" {
 		errmsg = "Problem with closing object"
 	}
-	if err != nil {
+	// A file may already be closed early, e.g. by WriteLocalFile on a failed copy.
+	if err != nil && !errors.Is(err, os.ErrClosed) {
 		tracelog.ErrorLogger.Printf("%s: %v", errmsg, err)
 	}
 }
@@ -50,7 +51,7 @@ func LoggedSync(file *os.File, errmsg string, fsync bool) {
 		if errmsg == "" {
 			errmsg = "Problem with file sync"
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrClosed) {
 			tracelog.ErrorLogger.Printf("%s: %v", errmsg, err)
 		}
 	}

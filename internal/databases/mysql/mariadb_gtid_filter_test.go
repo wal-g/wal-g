@@ -5,6 +5,7 @@ import (
 
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestMariaDBGTIDFilter_IsValid tests the isValid() method with various configurations
@@ -194,8 +195,8 @@ func TestMariaDBGTIDClone(t *testing.T) {
 	assert.NotSame(t, original, cloned)
 }
 
-// TestMariaDBGTIDAdd tests the AddSet() operation for merging GTID sets
-func TestMariaDBGTIDAdd(t *testing.T) {
+// TestMariaDBAddBinlogMetadata updates checkpoints without requiring the current header.
+func TestMariaDBAddBinlogMetadata(t *testing.T) {
 	tests := []struct {
 		name     string
 		base     string
@@ -217,32 +218,33 @@ func TestMariaDBGTIDAdd(t *testing.T) {
 		{
 			name:     "Add to empty set",
 			base:     "",
-			add:      "0-1-100",
-			expected: "0-1-100",
+			add:      "1-2-100",
+			expected: "1-2-100",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var base *mysql.MariadbGTIDSet
-			var err error
+			archiveHelper := newMariaDBBinlogArchiveHelper(BinlogSentinelDto{GTIDArchived: tt.base})
+			binlog := &BinlogMetadata{BinlogName: binlog1}
+			emptyPosition, err := mysql.ParseMariadbGTIDSet("")
+			require.NoError(t, err)
+			nextPosition, err := mysql.ParseMariadbGTIDSet(tt.add)
+			require.NoError(t, err)
 
-			if tt.base == "" {
-				emptySet, _ := mysql.ParseMariadbGTIDSet("")
-				base = emptySet.(*mysql.MariadbGTIDSet)
-			} else {
-				parsed, err := mysql.ParseMariadbGTIDSet(tt.base)
-				assert.NoError(t, err)
-				base = parsed.(*mysql.MariadbGTIDSet)
-			}
+			// An empty successor preserves the checkpoint, including an initially empty one.
+			err = archiveHelper.addBinlogMetadata(binlog, &BinlogMetadata{previousGTIDs: emptyPosition})
 
-			// Use Update() instead of Add()
-			err = base.Update(tt.add)
-			assert.NoError(t, err, "Update operation failed")
+			require.NoError(t, err)
+			assert.Equal(t, tt.base, archiveHelper.toDTO().GTIDArchived)
+			assert.Equal(t, binlog1, archiveHelper.toDTO().LastUploadedBinlog)
 
-			// Note: The result might be in different order, so we just check it's parseable
-			// and semantically equivalent
-			assert.NotEmpty(t, base.String())
+			// A valid successor advances the checkpoint even without the current header.
+			err = archiveHelper.addBinlogMetadata(binlog, &BinlogMetadata{previousGTIDs: nextPosition})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, archiveHelper.toDTO().GTIDArchived)
+			assert.Equal(t, binlog1, archiveHelper.toDTO().LastUploadedBinlog)
 		})
 	}
 }

@@ -20,6 +20,7 @@ type Storage struct {
 type Config struct {
 	IsolateEndpointSource      bool     `json:"-"`
 	Secrets                    *Secrets `json:"-"`
+	MaxIdleConnsPerHost        int      `json:"-"`
 	Region                     string
 	Endpoint                   string
 	EndpointSource             string
@@ -29,6 +30,7 @@ type Config struct {
 	RootPath                   string
 	AccessKey                  string
 	SessionToken               string
+	SharedConfigFile           string
 	RoleARN                    string
 	DualStack                  bool
 	SessionName                string

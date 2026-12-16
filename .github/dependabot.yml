@@ -25,7 +25,15 @@ updates:
           - "cloud.google.com/go/*"
           - "github.com/klauspost/compress"
           - "github.com/pierrec/lz4/v4"
+      # Dependabot uses the first matching group, so keep this group last.
+      other-go-dependencies:
+        patterns:
+          - "*"
   - package-ecosystem: "gomod"
     directory: "/cmd/pg/exporter"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "gomod"
+    directory: "/cmd/mysql/exporter"
     schedule:
       interval: "weekly"

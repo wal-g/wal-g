@@ -50,6 +50,7 @@ const (
 	UseReverseUnpackSetting       = "WALG_USE_REVERSE_UNPACK"
 	SkipRedundantTarsSetting      = "WALG_SKIP_REDUNDANT_TARS"
 	VerifyPageChecksumsSetting    = "WALG_VERIFY_PAGE_CHECKSUMS"
+	VerifyPageChecksumsRetry      = "WALG_VERIFY_PAGE_CHECKSUMS_RETRY"
 	StoreAllCorruptBlocksSetting  = "WALG_STORE_ALL_CORRUPT_BLOCKS"
 	UseRatingComposerSetting      = "WALG_USE_RATING_COMPOSER"
 	UseCopyComposerSetting        = "WALG_USE_COPY_COMPOSER"
@@ -163,6 +164,7 @@ const (
 	MysqlBinlogDstSetting             = "WALG_MYSQL_BINLOG_DST"
 	MysqlBackupPrepareCmd             = "WALG_MYSQL_BACKUP_PREPARE_COMMAND"
 	MysqlCheckGTIDs                   = "WALG_MYSQL_CHECK_GTIDS"
+	MysqlBinlogGapTracking            = "WALG_MYSQL_BINLOG_GAP_TRACKING"
 	MysqlBinlogServerHost             = "WALG_MYSQL_BINLOG_SERVER_HOST"
 	MysqlBinlogServerPort             = "WALG_MYSQL_BINLOG_SERVER_PORT"
 	MysqlBinlogServerUser             = "WALG_MYSQL_BINLOG_SERVER_USER"
@@ -262,6 +264,7 @@ const (
 	ForceWalDetal          = "WALG_FORCE_WAL_DELTA"
 	ServerSideCopyFallback = "WALG_SERVER_SIDE_COPY_FALLBACK"
 	CopyConcurrency        = "WALG_COPY_CONCURRENCY"
+	CopyStatConcurrency    = "WALG_COPY_STAT_CONCURRENCY"
 	DisasterCopy           = "WALG_DISASTER_COPY"
 	DisasterCopySkipFiles  = "WALG_DISASTER_COPY_SKIP_ERRORS_FOR_FILES"
 )
@@ -288,6 +291,7 @@ var (
 		UseReverseUnpackSetting:      "false",
 		SkipRedundantTarsSetting:     "false",
 		VerifyPageChecksumsSetting:   "false",
+		VerifyPageChecksumsRetry:     "true",
 		StoreAllCorruptBlocksSetting: "false",
 		UseRatingComposerSetting:     "false",
 		UseCopyComposerSetting:       "false",
@@ -303,6 +307,7 @@ var (
 		LogLevelSetting:              "NORMAL",
 		ServerSideCopyFallback:       "true",
 		CopyConcurrency:              "8",
+		CopyStatConcurrency:          "4",
 		DisasterCopy:                 "false",
 	}
 
@@ -422,6 +427,7 @@ var (
 		UseReverseUnpackSetting:       true,
 		SkipRedundantTarsSetting:      true,
 		VerifyPageChecksumsSetting:    true,
+		VerifyPageChecksumsRetry:      true,
 		StoreAllCorruptBlocksSetting:  true,
 		UseRatingComposerSetting:      true,
 		UseCopyComposerSetting:        true,
@@ -436,6 +442,7 @@ var (
 		StatsdExtraTagsSetting:        true,
 		ServerSideCopyFallback:        true,
 		CopyConcurrency:               true,
+		CopyStatConcurrency:           true,
 		DisasterCopy:                  true,
 		DisasterCopySkipFiles:         true,
 
@@ -470,6 +477,7 @@ var (
 		"AWS_S3_FORCE_PATH_STYLE":         true,
 		"WALG_S3_CA_CERT_FILE":            true,
 		"WALG_S3_STORAGE_CLASS":           true,
+		"WALG_S3_METADATA_STORAGE_CLASS":  true,
 		"WALG_S3_SSE":                     true,
 		"WALG_S3_SSE_C":                   true,
 		"WALG_S3_SSE_KMS_ID":              true,
@@ -483,6 +491,7 @@ var (
 		"WALG_S3_RANGE_MAX_RETRIES":       true,
 		"WALG_S3_MAX_RETRIES":             true,
 		"WALG_S3_RESPONSE_HEADER_TIMEOUT": true,
+		"WALG_S3_MAX_IDLE_CONNS_PER_HOST": true,
 
 		// Azure
 		"WALG_AZ_PREFIX":         true,
@@ -616,6 +625,7 @@ var (
 		MysqlBackupPrepareCmd:             true,
 		MysqlTakeBinlogsFromMaster:        true,
 		MysqlCheckGTIDs:                   true,
+		MysqlBinlogGapTracking:            true,
 		StreamSplitterPartitions:          true,
 		StreamSplitterBlockSize:           true,
 		StreamSplitterMaxFileSize:         true,

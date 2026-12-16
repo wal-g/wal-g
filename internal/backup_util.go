@@ -51,21 +51,36 @@ func (err NoBackupsFoundError) Error() string {
 }
 
 func GetBackupByName(ctx context.Context, backupName, subfolder string, folder storage.Folder) (backup Backup, err error) {
-	baseBackupFolder := folder.GetSubFolder(subfolder)
+	return BackupOrder(SortBackupTimeSlices).byName(ctx, backupName, folder.GetSubFolder(subfolder))
+}
 
-	if backupName == LatestString {
-		return GetLatestBackup(ctx, baseBackupFolder)
+type BackupOrder func([]BackupTime)
+
+func (order BackupOrder) Select(ctx context.Context, root storage.Folder) (Backup, error) {
+	return order.latest(ctx, root.GetSubFolder(utility.BaseBackupPath))
+}
+
+func (order BackupOrder) ByName(ctx context.Context, name string, root storage.Folder) (Backup, error) {
+	return order.byName(ctx, name, root.GetSubFolder(utility.BaseBackupPath))
+}
+
+func (order BackupOrder) byName(ctx context.Context, name string, base storage.Folder) (Backup, error) {
+	if name == LatestString {
+		return order.latest(ctx, base)
 	}
-
-	return GetSpecificBackup(ctx, baseBackupFolder, backupName)
+	return GetSpecificBackup(ctx, base, name)
 }
 
 func GetLatestBackup(ctx context.Context, folder storage.Folder) (backup Backup, err error) {
+	return BackupOrder(SortBackupTimeSlices).latest(ctx, folder)
+}
+
+func (order BackupOrder) latest(ctx context.Context, folder storage.Folder) (Backup, error) {
 	backupTimes, err := GetBackups(ctx, folder)
 	if err != nil {
 		return Backup{}, err
 	}
-	SortBackupTimeSlices(backupTimes)
+	order(backupTimes)
 
 	latest := backupTimes[len(backupTimes)-1]
 	tracelog.InfoLogger.Printf("LATEST backup is: '%s'\n", latest.BackupName)
@@ -138,7 +153,8 @@ func GetBackupTimeSlices(backupObjects []storage.Object) []BackupTime {
 		}
 		storageName := multistorage.GetStorage(object)
 		modTime := object.GetLastModified()
-		backupTimes = append(backupTimes, BackupTime{utility.StripRightmostBackupName(key), modTime,
+		backupName := strings.TrimSuffix(path.Base(key), utility.SentinelSuffix)
+		backupTimes = append(backupTimes, BackupTime{backupName, modTime,
 			utility.StripWalFileName(key), storageName})
 	}
 	return backupTimes
@@ -147,6 +163,24 @@ func GetBackupTimeSlices(backupObjects []storage.Object) []BackupTime {
 func SortBackupTimeSlices(backupTimes []BackupTime) {
 	slices.SortStableFunc(backupTimes, func(a, b BackupTime) int {
 		return a.Time.Compare(b.Time)
+	})
+}
+
+func SortBackupsByNameTime(backups []BackupTime) {
+	times := make(map[BackupTime]time.Time, len(backups))
+	for _, b := range backups {
+		times[b] = b.Time
+		if stamp, ok := utility.TryFetchTimeRFC3999(b.BackupName); ok {
+			if t, err := time.Parse(utility.BackupTimeFormat, stamp); err == nil {
+				times[b] = t
+			}
+		}
+	}
+	slices.SortStableFunc(backups, func(a, b BackupTime) int {
+		if cmp := times[a].Compare(times[b]); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.BackupName, b.BackupName)
 	})
 }
 

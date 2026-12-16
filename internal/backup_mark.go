@@ -50,7 +50,7 @@ func (h *BackupMarkHandler) GetBackupsToMark(ctx context.Context, backupName str
 		return nil, err
 	}
 
-	if toPermanent == meta.IsPermanent && !meta.NeedsPermanentReconciliation {
+	if toPermanent == meta.IsPermanent {
 		permanentType := "permanent"
 		if !meta.IsPermanent {
 			permanentType = "impermanent"
@@ -72,7 +72,7 @@ func (h *BackupMarkHandler) getBackupsToMarkPermanent(ctx context.Context, backu
 	}
 
 	// only return backups that we want to update
-	if !meta.IsPermanent || meta.NeedsPermanentReconciliation {
+	if !meta.IsPermanent {
 		backupsToMark = append(backupsToMark, meta.BackupName)
 	}
 
@@ -117,7 +117,7 @@ func (h *BackupMarkHandler) getBackupsToMarkImpermanent(ctx context.Context, bac
 		return nil, newBackupHasPermanentBackupInFutureError(backupName)
 	}
 
-	if !meta.IsPermanent && !meta.NeedsPermanentReconciliation {
+	if !meta.IsPermanent {
 		return []string{}, nil
 	}
 

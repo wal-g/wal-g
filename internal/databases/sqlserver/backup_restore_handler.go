@@ -8,7 +8,6 @@ import (
 	"github.com/wal-g/tracelog"
 	"github.com/wal-g/wal-g/internal"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
-	"github.com/wal-g/wal-g/utility"
 )
 
 func HandleBackupRestore(ctx context.Context, backupName string, dbnames []string, fromnames []string, noRecovery bool) {
@@ -20,11 +19,7 @@ func HandleBackupRestore(ctx context.Context, backupName string, dbnames []strin
 
 	folder := storage.RootFolder()
 
-	backup, err := internal.GetBackupByName(ctx, backupName, utility.BaseBackupPath, folder)
-	tracelog.ErrorLogger.FatalOnError(err)
-
-	sentinel := new(SentinelDto)
-	err = backup.FetchSentinel(ctx, sentinel)
+	backup, sentinel, err := fetchBackup(ctx, folder, backupName)
 	tracelog.ErrorLogger.FatalOnError(err)
 
 	db, err := getSQLServerConnection(ctx)

@@ -33,18 +33,14 @@ func HandleBackupPush(ctx context.Context, dbnames []string, updateLatest bool) 
 
 	server, _ := os.Hostname()
 	timeStart := utility.TimeNowCrossPlatformLocal()
-	var backupName string
+	backup := internal.Backup{Folder: storage.RootFolder().GetSubFolder(utility.BaseBackupPath)}
 	var sentinel *SentinelDto
 	if updateLatest {
-		backup, err := internal.GetBackupByName(ctx, internal.LatestString, utility.BaseBackupPath, storage.RootFolder())
-		tracelog.ErrorLogger.FatalfOnError("can't find latest backup: %v", err)
-		backupName = backup.Name
-		sentinel = new(SentinelDto)
-		err = backup.FetchSentinel(ctx, sentinel)
-		tracelog.ErrorLogger.FatalOnError(err)
+		backup, sentinel, err = fetchBackup(ctx, storage.RootFolder(), internal.LatestString)
+		tracelog.ErrorLogger.FatalfOnError("can't read latest backup: %v", err)
 		sentinel.Databases = uniq(append(sentinel.Databases, dbnames...))
 	} else {
-		backupName = generateDatabaseBackupName()
+		backup.Name = generateDatabaseBackupName()
 		sentinel = &SentinelDto{
 			Server:         server,
 			Databases:      dbnames,
@@ -53,16 +49,15 @@ func HandleBackupPush(ctx context.Context, dbnames []string, updateLatest bool) 
 	}
 	builtinCompression := blob.UseBuiltinCompression()
 	err = runParallel(func(i int) error {
-		return backupSingleDatabase(ctx, db, backupName, dbnames[i], builtinCompression)
+		return backupSingleDatabase(ctx, db, backup.Name, dbnames[i], builtinCompression)
 	}, len(dbnames), getDBConcurrency())
 	tracelog.ErrorLogger.FatalfOnError("overall backup failed: %v", err)
 
 	if !updateLatest {
 		sentinel.StopLocalTime = utility.TimeNowCrossPlatformLocal()
 	}
-	uploader := internal.NewRegularUploader(nil, storage.RootFolder().GetSubFolder(utility.BaseBackupPath))
 	tracelog.InfoLogger.Printf("uploading sentinel: %s", sentinel)
-	err = internal.UploadSentinel(ctx, uploader, sentinel, backupName)
+	err = backup.UploadSentinel(ctx, sentinel)
 	tracelog.ErrorLogger.FatalfOnError("failed to save sentinel: %v", err)
 
 	tracelog.InfoLogger.Printf("backup finished")

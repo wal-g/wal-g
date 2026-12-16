@@ -130,8 +130,14 @@ func (h *DeleteHandler) DeleteBeforeTarget(ctx context.Context, target internal.
 		return err
 	}
 
+	selection := &segmentDeleteSelection{clusterBackups: make(map[postgres.BackupInfo]bool)}
+	for _, destination := range multistorage.UsedStorages(h.Folder) {
+		for _, name := range h.BackupNamesBefore(target, destination) {
+			selection.clusterBackups[postgres.BackupInfo{Name: name, Storage: destination}] = true
+		}
+	}
 	tracelog.InfoLogger.Println("Deleting the segments backups...")
-	err = h.dispatchDeleteCmd(ctx, target, SegDeleteBefore)
+	err = h.dispatchDeleteCmd(ctx, target, SegDeleteBefore, selection)
 	if err != nil {
 		return fmt.Errorf("failed to delete the segments backups: %w", err)
 	}
@@ -167,7 +173,8 @@ func (h *DeleteHandler) HandleDeleteTarget(ctx context.Context, targetSelector i
 	tracelog.ErrorLogger.FatalOnError(h.deleteTargetCopies(ctx, target))
 }
 
-func (h *DeleteHandler) dispatchDeleteCmd(ctx context.Context, target internal.BackupObject, delType SegDeleteType) error {
+func (h *DeleteHandler) dispatchDeleteCmd(ctx context.Context, target internal.BackupObject, delType SegDeleteType,
+	selection *segmentDeleteSelection) error {
 	backup, err := NewBackupInStorage(ctx, h.Folder, target.GetBackupName(), multistorage.GetStorage(target))
 	if err != nil {
 		return err
@@ -194,7 +201,7 @@ func (h *DeleteHandler) dispatchDeleteCmd(ctx context.Context, target internal.B
 	preparation.SetLimit(max(1, deleteConcurrency))
 	for i, meta := range sentinel.Segments {
 		preparation.Go(func() error {
-			p, err := h.prepareSegmentDelete(preparationCtx, &backup, meta, delType)
+			p, err := h.prepareSegmentDelete(preparationCtx, &backup, meta, delType, selection)
 			plans[i] = p
 			return err
 		})
@@ -212,10 +219,15 @@ func (h *DeleteHandler) dispatchDeleteCmd(ctx context.Context, target internal.B
 	return execution.Wait()
 }
 
-func (h *DeleteHandler) prepareSegmentDelete(ctx context.Context, backup *Backup, meta SegmentMetadata,
-	delType SegDeleteType) (*SegDeletionPlan, error) {
+func (h *DeleteHandler) prepareSegmentDelete(
+	ctx context.Context,
+	backup *Backup,
+	meta SegmentMetadata,
+	delType SegDeleteType,
+	selection *segmentDeleteSelection,
+) (*SegDeletionPlan, error) {
 	tracelog.InfoLogger.Printf("Preparing segment %d (backupId=%s)", meta.ContentID, meta.BackupID)
-	handler, err := NewSegDeleteHandler(ctx, h.Folder, meta.ContentID, h.args, delType)
+	handler, err := newSegDeleteHandler(ctx, h.Folder, meta.ContentID, h.args, delType, selection)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +266,7 @@ func (h *DeleteHandler) HandleDeleteGarbage(ctx context.Context, args []string) 
 	}
 
 	tracelog.InfoLogger.Println("Processing the segments...")
-	err = h.dispatchDeleteCmd(ctx, target, SegDeleteBefore)
+	err = h.dispatchDeleteCmd(ctx, target, SegDeleteBefore, nil)
 	if err != nil {
 		return fmt.Errorf("failed to delete: %w", err)
 	}

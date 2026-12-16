@@ -13,7 +13,6 @@ func NewGenericMetaFetcher() GenericMetaFetcher {
 	return GenericMetaFetcher{}
 }
 
-// TODO: Unit tests
 func (mf GenericMetaFetcher) Fetch(ctx context.Context, backupName string, backupFolder storage.Folder) (internal.GenericMetadata, error) {
 	backup, err := internal.NewBackup(backupFolder, backupName)
 	if err != nil {

@@ -44,7 +44,7 @@ var getStreamCmd = &cobra.Command{
 			tracelog.ErrorLogger.Fatalf("'all' target is not supported for st get command")
 		}
 
-		backupSelector, err := internal.NewTargetBackupSelector("", backupName, mysql.NewGenericMetaFetcher())
+		backupSelector, err := mysql.NewTargetBackupSelector("", backupName)
 		tracelog.ErrorLogger.FatalOnError(err)
 
 		err = exec.OnStorage(cmd.Context(), targetStorage, func(folder storage.Folder) error {

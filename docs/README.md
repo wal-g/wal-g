@@ -159,6 +159,35 @@ To enable metrics publishing to [statsd](https://github.com/statsd/statsd) or [s
 
 Use this setting to add static tags (`host`, `operation`, `database`, etc) to the metrics WAL-G publishes to statsd.
 
+Set the environment variable to a JSON object with string values. Add one entry for each tag:
+
+```bash
+export WALG_STATSD_EXTRA_TAGS='{"host":"db-01","state":"replica"}'
+```
+
+In a YAML configuration file, use a mapping:
+
+```yaml
+WALG_STATSD_EXTRA_TAGS:
+  host: "db-01"
+  state: "replica"
+```
+
+WAL-G sends tags in the comma-separated StatsD format (`InfixComma`).
+Tags appear as `key=value` pairs after the metric name and before the colon, for example:
+
+```text
+walg_s3_bytes_read,host=db-01,state=replica:0|g
+```
+
+**S3 response metrics**
+
+The `walg_s3_response_` metric counts HTTP responses observed by the current
+WAL-G process, grouped by the `code` tag. The value starts over with each
+process. WAL-G exports this metric as a gauge (`|g`) and increments the value
+for the corresponding status code on each response. For example,
+`walg_s3_response_,code=200:2|g` means WAL-G received two HTTP 200 responses.
+
 If you want to make demo for testing purposes, you can use graphite service from docker-compose file.
 
 ### Profiling
@@ -415,7 +444,7 @@ WAL-G relies heavily on unit tests. These tests do not require S3 configuration 
 export USE_BROTLI=1
 make unittest
 ```
-For more information on testing, please consult [test](test), [testtools](testtools) and `unittest` section in [Makefile](Makefile).
+For more information on testing, please consult [test](https://github.com/wal-g/wal-g/tree/master/test), [testtools](https://github.com/wal-g/wal-g/tree/master/testtools) and `unittest` section in [Makefile](https://github.com/wal-g/wal-g/blob/master/Makefile).
 
 WAL-G will perform a round-trip compression/decompression test that generates a directory for data (e.g., data...), compressed files (e.g., compressed), and extracted files (e.g., extracted). These directories will only get cleaned up if the files in the original data directory match the files in the extracted one.
 
@@ -439,6 +468,7 @@ A good way to start troubleshooting problems is by setting one or both of these 
 * `WALG_LOG_LEVEL=DEVEL`
 
 Prints out the used configuration of WAL-G and detailed logs of the used command.
+For S3 requests it logs the HTTP method, endpoint and object path before sending the request.
 
 * `S3_LOG_LEVEL=DEVEL`
 

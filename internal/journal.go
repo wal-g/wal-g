@@ -112,6 +112,8 @@ func (ji *JournalInfo) Upload(ctx context.Context, folder storage.Folder) error 
 		return err
 	}
 
+	ctx = storage.WithoutRetention(ctx)
+	ctx = storage.WithMetadataStorageClass(ctx)
 	return folder.PutObject(ctx, ji.JournalName, bytes.NewBuffer(rawJournalInfo))
 }
 

@@ -15,9 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/wal-g/wal-g/internal"
 	"github.com/wal-g/wal-g/internal/databases/postgres"
+	"github.com/wal-g/wal-g/internal/ioextensions"
 	"github.com/wal-g/wal-g/internal/walparser"
 	"github.com/wal-g/wal-g/pkg/storages/memory"
 	"github.com/wal-g/wal-g/pkg/storages/s3"
@@ -46,49 +50,84 @@ func MakeDefaultUploader(uploaderAPI s3.UploaderAPI) *s3.Uploader {
 	return s3.NewUploader(uploaderAPI, "", "", "", "STANDARD", "", -1)
 }
 
-func NewMockUploader(apiMultiErr, apiErr bool) internal.Uploader {
-	s3Uploader := MakeDefaultUploader(NewMockS3Uploader(apiMultiErr, apiErr, nil))
-	apiMock := NewMockS3Client(false, true)
+func NewMockCompressor(t *testing.T) *mocks.MockCompressor {
+	t.Helper()
+	compressor := mocks.NewMockCompressor(gomock.NewController(t))
+	compressor.EXPECT().NewWriter(gomock.Any()).DoAndReturn(func(writer io.Writer) ioextensions.WriteFlushCloser {
+		return &NopCloserWriter{writer}
+	}).AnyTimes()
+	compressor.EXPECT().FileExtension().Return("mock").AnyTimes()
+	return compressor
+}
+
+func newMockS3API(t *testing.T) *mocks.MockAPI {
+	t.Helper()
+	api := mocks.NewMockAPI(gomock.NewController(t))
+	api.EXPECT().HeadObject(gomock.Any(), gomock.Any()).Return(nil, &types.NotFound{}).AnyTimes()
+	return api
+}
+
+type mockMultiUploadFailure struct {
+	err error
+}
+
+func (m mockMultiUploadFailure) Error() string    { return m.err.Error() }
+func (m mockMultiUploadFailure) UploadID() string { return "mock ID" }
+
+func newMockS3Uploader(t *testing.T, multiErr, err bool) *mocks.MockUploaderAPI {
+	t.Helper()
+	uploader := mocks.NewMockUploaderAPI(gomock.NewController(t))
+	upload := uploader.EXPECT().Upload(gomock.Any(), gomock.Any()).AnyTimes()
+	switch {
+	case err:
+		upload.Return(nil, errors.New("mock Upload error"))
+	case multiErr:
+		upload.Return(nil, mockMultiUploadFailure{err: errors.New("multiupload failure error")})
+	default:
+		upload.DoAndReturn(func(_ context.Context, input *awss3.PutObjectInput,
+			_ ...func(*manager.Uploader)) (*manager.UploadOutput, error) {
+			if _, err := io.Copy(io.Discard, input.Body); err != nil {
+				return nil, err
+			}
+			return &manager.UploadOutput{Location: *input.Bucket, VersionID: input.Key}, nil
+		})
+	}
+	return uploader
+}
+
+func NewMockUploader(t *testing.T, apiMultiErr, apiErr bool) internal.Uploader {
+	s3Uploader := MakeDefaultUploader(newMockS3Uploader(t, apiMultiErr, apiErr))
 	config := &s3.Config{
 		Bucket: "bucket/",
 	}
 	return internal.NewRegularUploader(
-		&MockCompressor{},
-		s3.NewFolder(apiMock, s3Uploader, "server/", config),
+		NewMockCompressor(t),
+		s3.NewFolder(newMockS3API(t), s3Uploader, "server/", config),
 	)
 }
 
-func NewStoringMockUploader(storage *memory.KVS) internal.Uploader {
+func NewStoringMockUploader(t *testing.T, storage *memory.KVS) internal.Uploader {
 	return internal.NewRegularUploader(
-		&MockCompressor{},
+		NewMockCompressor(t),
 		memory.NewFolder("in_memory/", storage),
 	)
 }
 
-func NewMockWalUploader(apiMultiErr, apiErr bool) *postgres.WalUploader {
-	s3Uploader := MakeDefaultUploader(NewMockS3Uploader(apiMultiErr, apiErr, nil))
-	apiMock := NewMockS3Client(false, true)
-	config := &s3.Config{
-		Bucket: "bucket/",
-	}
-	upl := internal.NewRegularUploader(
-		&MockCompressor{},
-		s3.NewFolder(apiMock, s3Uploader, "server/", config),
-	)
+func NewMockWalUploader(t *testing.T, apiMultiErr, apiErr bool) *postgres.WalUploader {
 	return postgres.NewWalUploader(
-		upl,
+		NewMockUploader(t, apiMultiErr, apiErr),
 		nil,
 	)
 }
 
-func CreateMockStorageWalUploader() internal.Uploader {
+func CreateMockStorageWalUploader(t *testing.T) internal.Uploader {
 	var folder = MakeDefaultInMemoryStorageFolder()
-	return internal.NewRegularUploader(&MockCompressor{}, folder.GetSubFolder(utility.WalPath))
+	return internal.NewRegularUploader(NewMockCompressor(t), folder.GetSubFolder(utility.WalPath))
 }
 
-func NewMockWalDirUploader(apiMultiErr, apiErr bool) *postgres.WalUploader {
+func NewMockWalDirUploader(t *testing.T, apiMultiErr, apiErr bool) *postgres.WalUploader {
 	return postgres.NewWalUploader(
-		CreateMockStorageWalUploader(),
+		CreateMockStorageWalUploader(t),
 		nil,
 	)
 }

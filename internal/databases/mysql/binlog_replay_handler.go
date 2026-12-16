@@ -158,7 +158,7 @@ func HandleBinlogReplay(ctx context.Context, folder storage.Folder, backupName s
 	dstDir, err := internal.GetLogsDstSettings(conf.MysqlBinlogDstSetting)
 	tracelog.ErrorLogger.FatalOnError(err)
 
-	backup, err := internal.GetBackupByName(ctx, backupName, utility.BaseBackupPath, folder)
+	backup, err := Backups.ByName(ctx, backupName, folder)
 	tracelog.ErrorLogger.FatalfOnError("Unable to get backup: %v", err)
 
 	var sentinel StreamSentinelDto
@@ -194,7 +194,7 @@ func HandleBinlogReplay(ctx context.Context, folder storage.Folder, backupName s
 func getTimestamps(ctx context.Context,
 	folder storage.Folder, backupName, untilTS, untilBinlogLastModifiedTS string) (time.Time, time.Time, time.Time, error) {
 	tracelog.InfoLogger.Printf("Looking up backup %q to resolve binlog timestamps", backupName)
-	backup, err := internal.GetBackupByName(ctx, backupName, utility.BaseBackupPath, folder)
+	backup, err := Backups.ByName(ctx, backupName, folder)
 	if err != nil {
 		return time.Time{}, time.Time{}, time.Time{}, errors.Wrap(err, "Unable to get backup")
 	}

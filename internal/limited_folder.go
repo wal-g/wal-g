@@ -45,6 +45,10 @@ func (lf *LimitedFolder) SupportsCreateObject() bool {
 	return storage.SupportsCreateObject(lf.Folder)
 }
 
+func (lf *LimitedFolder) HasCaseSensitiveKeys() bool {
+	return storage.HasCaseSensitiveKeys(lf.Folder)
+}
+
 func (lf *LimitedFolder) CreateObject(ctx context.Context, name string, content []byte) error {
 	// Reservations are small buffered objects. Account for their bytes before
 	// delegating the indivisible conditional write to the underlying storage.
@@ -63,6 +67,11 @@ func (lf *LimitedFolder) SetShowAllVersions(show bool) {
 
 func (lf *LimitedFolder) WithAllVersions() storage.Folder {
 	return NewLimitedFolder(storage.WithAllVersions(lf.Folder), lf.limiter)
+}
+
+// CheckReadAccess delegates to the underlying folder so that its bounded probe is not hidden by the wrapper.
+func (lf *LimitedFolder) CheckReadAccess(ctx context.Context) error {
+	return storage.CheckReadAccess(ctx, lf.Folder)
 }
 
 func (lf *LimitedFolder) WalkObjects(ctx context.Context, visit func(storage.Object) error) error {
