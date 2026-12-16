@@ -337,11 +337,6 @@ func (mongodService *MongodService) FixMongoCfg(mongocfgConfig MongoCfgConfig) e
 	return fixConfigShards(ctx, configDatabase.Collection("shards"), mongocfgConfig.Shards)
 }
 
-// fixConfigShards points config.shards at the restored shards and keeps the rest of each document
-// (uuid, state, tags, draining, topologyTime) as it was in the backup. MongoDB 9.0 has a unique
-// index on config.shards.uuid, so documents re-created as {_id, host} collide on uuid: null.
-// replSetConfigVersion is dropped: the config server updates the shard host only when the stored
-// version is missing or lower than the shard's current replica set config version.
 func fixConfigShards(ctx context.Context, shards *mongo.Collection, shardHosts map[string]string) error {
 	shardNames := make([]string, 0, len(shardHosts))
 	for shardName := range shardHosts {
