@@ -334,12 +334,40 @@ func (mongodService *MongodService) FixMongoCfg(mongocfgConfig MongoCfgConfig) e
 	if err != nil {
 		return errors.Wrap(err, "failed to drop config.lockpings collection")
 	}
-	_, err = configDatabase.Collection("shards").DeleteMany(ctx, bson.D{})
-	if err != nil {
-		return errors.Wrap(err, "failed to drop config.shards collection")
+	return fixConfigShards(ctx, configDatabase.Collection("shards"), mongocfgConfig.Shards)
+}
+
+// fixConfigShards points config.shards at the restored shards and keeps the rest of each document
+// (uuid, state, tags, draining, topologyTime) as it was in the backup. MongoDB 9.0 has a unique
+// index on config.shards.uuid, so documents re-created as {_id, host} collide on uuid: null.
+// replSetConfigVersion is dropped: the config server updates the shard host only when the stored
+// version is missing or lower than the shard's current replica set config version.
+func fixConfigShards(ctx context.Context, shards *mongo.Collection, shardHosts map[string]string) error {
+	shardNames := make([]string, 0, len(shardHosts))
+	for shardName := range shardHosts {
+		shardNames = append(shardNames, shardName)
 	}
-	for shardName, connStr := range mongocfgConfig.Shards {
-		_, err := configDatabase.Collection("shards").InsertOne(ctx, bson.D{{Key: "_id", Value: shardName}, {Key: "host", Value: connStr}})
+
+	_, err := shards.DeleteMany(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$nin", Value: shardNames}}}})
+	if err != nil {
+		return errors.Wrap(err, "failed to delete stale shards from config.shards collection")
+	}
+
+	for shardName, connStr := range shardHosts {
+		res, err := shards.UpdateOne(ctx,
+			bson.D{{Key: "_id", Value: shardName}},
+			bson.D{
+				{Key: "$set", Value: bson.D{{Key: "host", Value: connStr}}},
+				{Key: "$unset", Value: bson.D{{Key: "replSetConfigVersion", Value: ""}}},
+			})
+		if err != nil {
+			return errors.Wrap(err, fmt.Sprintf("unable to update shard info for name '%s'", shardName))
+		}
+		if res.MatchedCount > 0 {
+			continue
+		}
+		tracelog.WarningLogger.Printf("Shard '%s' is missing in config.shards, inserting it with host only", shardName)
+		_, err = shards.InsertOne(ctx, bson.D{{Key: "_id", Value: shardName}, {Key: "host", Value: connStr}})
 		if err != nil {
 			return errors.Wrap(err, fmt.Sprintf("unable to insert shard info for name '%s'", shardName))
 		}
