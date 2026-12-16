@@ -11,8 +11,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	v4signer "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/credentials/ec2rolecreds"
@@ -136,9 +138,19 @@ func parseResponseChecksumValidation(value string) (aws.ResponseChecksumValidati
 	}
 }
 
+type perRequestV4Signer struct{}
+
+func (perRequestV4Signer) SignHTTP(
+	ctx context.Context, creds aws.Credentials, r *http.Request, payloadHash, service, region string,
+	signingTime time.Time, optFns ...func(*v4signer.SignerOptions),
+) error {
+	return v4signer.NewSigner().SignHTTP(ctx, creds, r, payloadHash, service, region, signingTime, optFns...)
+}
+
 func buildS3Options(cfg *Config, scheme, host string) ([]func(*s3.Options), error) {
 	s3Opts := []func(*s3.Options){
 		func(o *s3.Options) {
+			o.HTTPSignerV4 = perRequestV4Signer{}
 			o.UsePathStyle = cfg.ForcePathStyle
 			o.DisableLogOutputChecksumValidationSkipped = true
 		},
