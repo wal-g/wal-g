@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"strconv"
 	"sync"
@@ -62,13 +61,21 @@ func (maker *GpTarBallComposerMaker) Make(ctx context.Context, bundle *postgres.
 		return nil, err
 	}
 
+	var tarAOBaseMTimes map[string]time.Time
 	if !maker.aoDelta {
-		// Small AO files go through the tar packer. Exclude AO files from its base
-		// before the directory walk can skip them by mtime or select a page delta.
-		maps.DeleteFunc(bundle.IncrementFromFiles, func(name string, _ internal.BackupFileDescription) bool {
+		tarAOBaseMTimes = make(map[string]time.Time)
+		for name, file := range bundle.IncrementFromFiles {
 			isAO, _, _ := maker.relStorageMap.Lookup(name)
-			return isAO
-		})
+			if !isAO {
+				continue
+			}
+			// Defer AO skips until the composer knows the current file size.
+			// Only a file backed by the parent tar can be skipped in the child tar.
+			if _, shared := baseFiles[name]; !shared {
+				tarAOBaseMTimes[name] = file.MTime
+			}
+			delete(bundle.IncrementFromFiles, name)
+		}
 	}
 	filePacker := postgres.NewTarBallFilePacker(bundle.DeltaMap, bundle.IncrementFromLsn, maker.bundleFiles, filePackerOptions)
 	aoDedupAgeLimit, err := conf.GetDurationSetting(conf.GPAoDeduplicationAgeLimit)
@@ -103,6 +110,7 @@ func (maker *GpTarBallComposerMaker) Make(ctx context.Context, bundle *postgres.
 		maker.bundleFiles,
 		filePacker,
 		aoStorageUploader,
+		tarAOBaseMTimes,
 		paxStorageUploader,
 		maker.TarFileSets,
 		maker.uploader,
@@ -220,6 +228,7 @@ type GpTarBallComposer struct {
 	relStorageMap        ao.RelFileStorageMap
 	aoStorageUploader    *ao.StorageUploader
 	aoSegSizeThreshold   int64
+	tarAOBaseMTimes      map[string]time.Time
 	paxRelStorageMap     pax.RelFileStorageMap
 	paxStorageUploader   *pax.StorageUploader
 	paxFileSizeThreshold int64
@@ -230,7 +239,7 @@ func NewGpTarBallComposer(
 	tarBallQueue *internal.TarBallQueue, crypter crypto.Crypter, relStorageMap ao.RelFileStorageMap,
 	paxRelStorageMap pax.RelFileStorageMap,
 	bundleFiles internal.BundleFiles, packer *postgres.TarBallFilePackerImpl, aoStorageUploader *ao.StorageUploader,
-	paxStorageUploader *pax.StorageUploader,
+	tarAOBaseMTimes map[string]time.Time, paxStorageUploader *pax.StorageUploader,
 	tarFileSets internal.TarFileSets, uploader internal.Uploader, backupName string,
 ) (*GpTarBallComposer, error) {
 	errorGroup, egCtx := errgroup.WithContext(ctx)
@@ -243,6 +252,7 @@ func NewGpTarBallComposer(
 		relStorageMap:        relStorageMap,
 		files:                bundleFiles,
 		aoStorageUploader:    aoStorageUploader,
+		tarAOBaseMTimes:      tarAOBaseMTimes,
 		aoSegSizeThreshold:   viper.GetInt64(conf.GPAoSegSizeThreshold),
 		paxRelStorageMap:     paxRelStorageMap,
 		paxStorageUploader:   paxStorageUploader,
@@ -378,6 +388,13 @@ func (c *GpTarBallComposer) addFile(cfi *internal.ComposeFileInfo) error {
 		tracelog.DebugLogger.Printf("%s is an AO/AOCS file, will process it through an AO storage manager",
 			cfi.Path)
 		return c.aoStorageUploader.AddFile(c.ctx, cfi, meta, location)
+	}
+
+	if isAo {
+		if baseMTime, ok := c.tarAOBaseMTimes[cfi.Header.Name]; ok && mtime.Equal(baseMTime) {
+			c.SkipFile(cfi.Header, cfi.FileInfo)
+			return nil
+		}
 	}
 
 	// PAX files (Cloudberry) go to a separate storage prefix as well, with file-level dedup.

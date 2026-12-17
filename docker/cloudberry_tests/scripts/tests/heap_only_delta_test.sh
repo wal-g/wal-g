@@ -25,6 +25,8 @@ fingerprint() {
 SELECT 'heap', md5(string_agg(t::text, ',' ORDER BY a)) FROM heap t
 UNION ALL SELECT 'ao', md5(string_agg(t::text, ',' ORDER BY a)) FROM ao t
 UNION ALL SELECT 'co', md5(string_agg(t::text, ',' ORDER BY a)) FROM co t
+UNION ALL SELECT 'static_ao', md5(string_agg(t::text, ',' ORDER BY a)) FROM static_ao t
+UNION ALL SELECT 'small_ao', md5(string_agg(t::text, ',' ORDER BY a)) FROM small_ao t
 ORDER BY 1;
 SQL
 }
@@ -32,6 +34,7 @@ SQL
 check_mixed_backup() {
     local backup_name=$1 parent=$2 ao_delta=$3
     local cluster id port segment dir heap_path ao_path co_path relpath paths ao_files
+    local static_path small_path
     cluster=$(metadata "basebackups_005/${backup_name}_backup_stop_sentinel.json")
     jq -e --arg parent "$parent" '.increment_from == $parent and any(.segments[]; .content_id >= 0)' <<< "$cluster"
 
@@ -39,11 +42,20 @@ check_mixed_backup() {
         dir="segments_005/seg$id/basebackups_005/$segment"
         # Resolve filenodes on the primary that actually produced these manifests.
         paths=$(PGOPTIONS="-c gp_role=utility" sql -F ' ' -p "$port" \
-            -c "SELECT pg_relation_filepath('heap'), pg_relation_filepath('ao'), pg_relation_filepath('co')")
-        read -r heap_path ao_path co_path <<< "$paths"
-        test -n "$co_path"
-        metadata "$dir/files_metadata.json" | jq -e --arg name "/$heap_path" '
-            .Files[$name] | . != null and (.IsIncremented == true) and (.IsSkipped == false)
+            -c "SELECT pg_relation_filepath('heap'), pg_relation_filepath('ao'), pg_relation_filepath('co'),
+                       pg_relation_filepath('static_ao'), pg_relation_filepath('small_ao')")
+        read -r heap_path ao_path co_path static_path small_path <<< "$paths"
+        test -n "$small_path"
+        metadata "$dir/files_metadata.json" | jq -e --arg heap "/$heap_path" \
+            --arg static "/$static_path" --arg small "/$small_path" --argjson delta "$ao_delta" '
+            def belongs($rel): . == $rel or startswith($rel + ".");
+            def entries($rel): [.Files | to_entries[] | select(.key | belongs($rel)) | .value];
+            (.Files[$heap] | .IsIncremented and (.IsSkipped | not)) and
+            ($delta or (
+                (entries($static) | length > 0 and all(.[]; .IsSkipped)) and
+                (entries($small) | any(.[]; (.IsSkipped or .IsIncremented) | not)) and
+                ([.TarFileSets[][]] | all(.[]; belongs($static) | not) and any(.[]; belongs($small)))
+            ))
         '
         ao_files=$(metadata "$dir/ao_files_metadata.json")
         for relpath in "$ao_path" "$co_path"; do
@@ -61,6 +73,12 @@ bootstrap_gp_cluster
 setup_wal_archiving
 wal-g --config="$TMP_CONFIG" delete everything FORCE --confirm
 insert_data
+sql <<'SQL'
+CREATE TABLE static_ao(a int) WITH (appendoptimized=true) DISTRIBUTED BY (a);
+CREATE TABLE small_ao(a int) WITH (appendoptimized=true) DISTRIBUTED BY (a);
+INSERT INTO static_ao SELECT generate_series(1, 24);
+INSERT INTO small_ao SELECT a FROM static_ao;
+SQL
 append_rows 100
 WALG_GP_AO_DELTA=false backup
 base=$(latest)
@@ -72,6 +90,7 @@ with_ao=$(latest)
 check_mixed_backup "$with_ao" "$base" true
 ao_rows=$(fingerprint)
 
+sql -c 'INSERT INTO small_ao SELECT a + 24 FROM static_ao'
 append_rows 10000
 WALG_GP_AO_DELTA=false backup
 heap_only=$(latest)

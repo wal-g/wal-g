@@ -68,7 +68,8 @@ Removing a sentinel also does not protect a restore that has already read it.
 ## Greenplum and Cloudberry incremental backups
 
 - The Greenplum AO delta setting must apply before the PostgreSQL bundle skips files by mtime.
-  AO files below the shared-storage threshold pass through the regular tar packer.
+  With AO deltas disabled, a file below the shared-storage threshold can reuse its parent tar copy by mtime.
+  A shared AO object moving into tar needs a full copy even when its mtime matches.
   Greenplum 6 and Cloudberry heap pages use layout version 14.
   The shared PostgreSQL page-header check accepts that layout for LSN scans and checksum verification.
   See `docker/gp_tests/scripts/tests/heap_only_delta_test.sh` for the segment manifests and restore checks.

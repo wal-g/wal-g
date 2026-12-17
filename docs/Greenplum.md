@@ -90,7 +90,9 @@ Delta computation is based on ModTime of file system and LSN number of pages in 
 * `WALG_GP_AO_DELTA` (default: `true`)
 
 Set this option to `false` on the coordinator to disable AO and AOCS increments on every segment.
-Changed AO files are stored in full, including files below `WALG_GP_AOSEG_SIZE_THRESHOLD`.
+Changed AO files are stored in full.
+Below `WALG_GP_AOSEG_SIZE_THRESHOLD`, WAL-G skips a file if it was backed up in tar and its modification time matches the parent backup.
+Otherwise WAL-G writes the entire file to tar.
 Unchanged complete objects in shared AO storage remain eligible for deduplication.
 Heap relations follow the usual delta backup rules.
 

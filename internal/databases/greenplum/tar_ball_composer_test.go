@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -108,14 +109,16 @@ func TestSegmentBackupAODelta(t *testing.T) {
 	const (
 		name     = "/base/13/101.1"
 		previous = "old"
-		current  = "old+appended"
 	)
+	// A page-aligned AO file with pd_upper == 0 would pass the heap page scanner.
+	current := make([]byte, postgres.DatabasePageSize)
+	copy(current, "old+appended")
 	t.Setenv(conf.GPAoDeduplicationAgeLimit, "24h")
 	t.Setenv(conf.GPPaxDeduplicationAgeLimit, "24h")
 	dir := filepath.ToSlash(t.TempDir())
 	path := filepath.Join(dir, name)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
-	require.NoError(t, os.WriteFile(path, []byte(current), 0600))
+	require.NoError(t, os.WriteFile(path, current, 0600))
 	mtime := time.Now().Add(-time.Hour)
 	require.NoError(t, os.Chtimes(path, mtime, mtime))
 	info, err := os.Stat(path)
@@ -128,24 +131,35 @@ func TestSegmentBackupAODelta(t *testing.T) {
 	heapInfo, err := os.Stat(heapPath)
 	require.NoError(t, err)
 	for _, tc := range []struct {
-		name      string
-		aoDelta   bool
-		threshold string
+		name       string
+		aoDelta    bool
+		sharedBase bool
+		sameMTime  bool
+		tar        bool
+		wantSkip   bool
 	}{
-		{"shared full", false, "0"},
-		{"shared delta", true, "0"},
-		{"tar full", false, "1024"},
+		{name: "shared full", sharedBase: true, sameMTime: true},
+		{name: "shared delta", aoDelta: true, sharedBase: true},
+		{name: "unchanged tar", tar: true, sameMTime: true, wantSkip: true},
+		{name: "changed tar", tar: true},
+		{name: "shared to tar", sharedBase: true, tar: true, sameMTime: true},
+		{name: "tar to shared", sameMTime: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(conf.GPAoSegSizeThreshold, tc.threshold)
-			aoEnabled := tc.aoDelta
+			threshold := len(current)
+			if tc.tar {
+				threshold++
+			}
+			t.Setenv(conf.GPAoSegSizeThreshold, strconv.Itoa(threshold))
 			ctx := t.Context()
 			folder := memory.NewFolder("", memory.NewKVS())
 			checksum := xxh3.Hash128([]byte(previous)).Bytes()
 			parent := ao.NewFilesMetadataDTO()
-			parent.Files[name] = &ao.BackupFileDesc{
-				StoragePath: "base_D_2_aoseg", IsIncremented: true, ModCount: 2, EOF: int64(len(previous)),
-				InitialUploadTS: mtime, Checksum: fmt.Sprintf("%x", checksum),
+			if tc.sharedBase {
+				parent.Files[name] = &ao.BackupFileDesc{
+					StoragePath: "base_D_2_aoseg", IsIncremented: true, ModCount: 2, EOF: int64(len(previous)),
+					InitialUploadTS: mtime, Checksum: fmt.Sprintf("%x", checksum),
+				}
 			}
 			require.NoError(t, internal.UploadDto(ctx, folder, parent, ao.GetFilesMetadataPath("parent")))
 			location := walparser.NewBlockLocation(1663, 13, 101, 1)
@@ -154,20 +168,23 @@ func TestSegmentBackupAODelta(t *testing.T) {
 			}
 			uploader := internal.NewRegularUploader(none.Compressor{}, folder)
 			maker, err := NewGpTarBallComposerMaker(relations, nil, uploader,
-				"child", aoEnabled)
+				"child", tc.aoDelta)
 			require.NoError(t, err)
 			lsn := postgres.LSN(1)
-			base := internal.BackupFileList{heapName: {MTime: heapInfo.ModTime()}}
-			if tc.threshold != "0" {
-				// The prior tar contains the small AO file at the same mtime.
-				base[name] = internal.BackupFileDescription{MTime: info.ModTime()}
+			baseMTime := info.ModTime().Add(-time.Hour)
+			if tc.sameMTime {
+				baseMTime = info.ModTime()
+			}
+			base := internal.BackupFileList{
+				heapName: {MTime: heapInfo.ModTime()},
+				name:     {MTime: baseMTime},
 			}
 			bundle := postgres.NewBundle(dir, nil, "parent", &lsn, base, false, 1<<20)
 			require.NoError(t, bundle.StartQueue(internal.NewStorageTarBallMaker("child", uploader)))
 			require.NoError(t, bundle.SetupComposer(ctx, maker))
 			require.NoError(t, bundle.HandleWalkedFSObject(path, info, nil))
 			require.NoError(t, bundle.HandleWalkedFSObject(heapPath, heapInfo, nil))
-			_, err = bundle.FinishTarComposer()
+			tarFiles, err := bundle.FinishTarComposer()
 			require.NoError(t, err)
 
 			require.NoError(t, bundle.FinishQueue())
@@ -175,33 +192,53 @@ func TestSegmentBackupAODelta(t *testing.T) {
 			require.True(t, ok)
 			require.True(t, heap.(internal.BackupFileDescription).IsSkipped)
 
-			if tc.threshold != "0" {
+			var child ao.FilesMetadataDTO
+			require.NoError(t, internal.FetchDto(ctx, folder, &child, ao.GetFilesMetadataPath("child")))
+			if tc.tar {
+				require.NotContains(t, child.Files, name)
 				file, ok := bundle.GetFiles().Load(name)
 				require.True(t, ok)
 				desc := file.(internal.BackupFileDescription)
-				require.False(t, desc.IsSkipped)
+				require.Equal(t, tc.wantSkip, desc.IsSkipped)
 				require.False(t, desc.IsIncremented)
+				parts := tarFiles.Get()
+				if tc.wantSkip {
+					require.Empty(t, parts)
+					return
+				}
+				require.Len(t, parts, 1)
+				for part, members := range parts {
+					require.Equal(t, []string{name}, members)
+					reader, err := folder.ReadObject(ctx, internal.GetBackupTarPath("child", part))
+					require.NoError(t, err)
+					defer reader.Close()
+					tr := tar.NewReader(reader)
+					header, err := tr.Next()
+					require.NoError(t, err)
+					require.Equal(t, name, header.Name)
+					data, err := io.ReadAll(tr)
+					require.NoError(t, err)
+					require.Equal(t, current, data)
+				}
 				return
 			}
-			var child ao.FilesMetadataDTO
-			require.NoError(t, internal.FetchDto(ctx, folder, &child, ao.GetFilesMetadataPath("child")))
 			file := child.Files[name]
 			require.NotNil(t, file)
-			require.Equal(t, aoEnabled, file.IsIncremented)
+			require.Equal(t, tc.aoDelta, file.IsIncremented)
 			reader, err := folder.ReadObject(ctx, ao.StoragePath+"/"+file.StoragePath)
 			require.NoError(t, err)
 			defer reader.Close()
-			if aoEnabled {
+			if tc.aoDelta {
 				restored := filepath.Join(t.TempDir(), "restored")
 				require.NoError(t, os.WriteFile(restored, []byte(previous), 0600))
 				require.NoError(t, ao.ApplyFileIncrement(restored, reader, false))
 				data, err := os.ReadFile(restored)
 				require.NoError(t, err)
-				require.Equal(t, current, string(data))
+				require.Equal(t, current, data)
 			} else {
 				data, err := io.ReadAll(reader)
 				require.NoError(t, err)
-				require.Equal(t, current, string(data))
+				require.Equal(t, current, data)
 			}
 		})
 	}
