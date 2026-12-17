@@ -19,18 +19,18 @@ import (
 
 func loadDeletionBackup(ctx context.Context, root storage.Folder, name string) (internal.DeletionBackup, error) {
 	var s BackupSentinelDto
-	doc, err := readClusterDeletionMetadata(ctx, root, name, &s)
+	doc, err := internal.ReadDeletionMetadata(ctx, root.GetSubFolder(utility.BaseBackupPath),
+		name+utility.SentinelSuffix, &s, "increment_from", "increment_full_name")
 	if err != nil {
 		return internal.DeletionBackup{}, err
 	}
-	if !doc.CanRewrite {
-		s.Segments = nil
+	b := internal.DeletionBackup{Name: name, Metadata: BackupSentinelDto{}, Problem: doc.Problem}
+	if b.Problem == nil {
+		b.Metadata, b.FinishTime = s, s.FinishTime
+		b.Permanent, b.ProtectionKnown = doc.Bool("is_permanent")
+		b.Problem = internal.ValidateDeletionIncrement(name, s.IncrementFrom, s.IncrementFullName, s.IncrementCount, false, false)
+		b.DependenciesKnown = b.Problem == nil
 	}
-	b := internal.DeletionBackup{Name: name, Problem: doc.Problem, FinishTime: s.FinishTime, Metadata: s}
-	b.Permanent, b.ProtectionKnown = doc.Bool("is_permanent")
-	incErr := internal.ValidateDeletionIncrement(name, s.IncrementFrom, s.IncrementFullName, s.IncrementCount, false, false)
-	b.Problem = errors.Join(b.Problem, incErr)
-	b.DependenciesKnown = doc.Problem == nil && incErr == nil
 	b.SetDependencyNames(s.IncrementFrom, s.IncrementFullName, doc)
 	return b, nil
 }
@@ -55,11 +55,7 @@ func clusterBackupTimestamp(name string) string {
 func PlanRecoveryDeletion(ctx context.Context, root storage.Folder, destination string,
 	names []string, logs bool) (*internal.DeletionPlan, error) {
 	isBackupName := func(name string) bool { return strings.HasPrefix(name, "backup_") }
-	pending, err := pendingRecoveryMappings(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	p, err := internal.NewDeletionPlan(ctx, root, destination, names, true, isBackupName, loadDeletionBackup, pending...)
+	p, err := internal.NewDeletionPlan(ctx, root, destination, names, true, isBackupName, loadDeletionBackup)
 	if err != nil {
 		return p, err
 	}
@@ -67,11 +63,8 @@ func PlanRecoveryDeletion(ctx context.Context, root storage.Folder, destination 
 		return p, err
 	}
 	state := greenplumDeletionPlanner{plan: p, segments: map[int]*deletionSegment{},
-		mappings: map[string]map[int]string{}, retainedMappingsKnown: true}
+		retainedMappingsKnown: true}
 	if err := state.resolveMappings(ctx); err != nil {
-		return p, err
-	}
-	if err := state.prepareRetryMappings(ctx); err != nil {
 		return p, err
 	}
 	if err := state.prepareCluster(ctx); err != nil {
@@ -94,7 +87,6 @@ func PlanRecoveryDeletion(ctx context.Context, root storage.Folder, destination 
 type greenplumDeletionPlanner struct {
 	plan                  *internal.DeletionPlan
 	segments              map[int]*deletionSegment
-	mappings              map[string]map[int]string
 	retainedMappingsKnown bool
 }
 
@@ -136,7 +128,6 @@ func (g *greenplumDeletionPlanner) loadSegment(ctx context.Context, id int) (*de
 func (g *greenplumDeletionPlanner) resolveMappings(ctx context.Context) error {
 	for name := range g.plan.Backups {
 		s := g.plan.Backups[name].Metadata.(BackupSentinelDto)
-		g.mappings[name] = map[int]string{}
 		if len(s.Segments) == 0 {
 			g.plan.Defer("segment mapping unavailable for cluster backup " + name)
 			if !g.plan.Selected[name] {
@@ -154,9 +145,6 @@ func (g *greenplumDeletionPlanner) resolveMappings(ctx context.Context) error {
 }
 
 func (g *greenplumDeletionPlanner) resolveSegment(ctx context.Context, name string, s *BackupSentinelDto, meta SegmentMetadata) error {
-	if _, duplicate := g.mappings[name][meta.ContentID]; duplicate {
-		return fmt.Errorf("duplicate segment %d in %s", meta.ContentID, name)
-	}
 	seg, err := g.loadSegment(ctx, meta.ContentID)
 	if err != nil {
 		return err
@@ -172,7 +160,6 @@ func (g *greenplumDeletionPlanner) resolveSegment(ctx context.Context, name stri
 		}
 		return nil
 	}
-	g.mappings[name][meta.ContentID] = segName
 	g.plan.Details = append(g.plan.Details, fmt.Sprintf("cluster=%s segment=%d backup=%s storage=%s",
 		name, meta.ContentID, segName, g.plan.StorageName))
 	if _, exists := seg.backups[segName]; !exists {
@@ -208,7 +195,6 @@ func (g *greenplumDeletionPlanner) prepareCluster(ctx context.Context) error {
 			g.plan.Defer("restore point retained because its ownership is shared or unknown: " + name)
 		}
 	}
-	g.plan.Finalizers = append(g.plan.Finalizers, g.finalizeRetryMappings)
 	return g.plan.PrepareTargets(ctx, sidecars)
 }
 

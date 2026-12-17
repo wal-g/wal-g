@@ -3,6 +3,9 @@
 Keep changes narrow and preserve backup/restore compatibility. These notes are
 review aids, not a substitute for reading the code on the branch being changed.
 
+Byzantine failures are outside the project's failure model. Do not add checks
+solely to defend against them.
+
 ## Keep these notes useful
 
 - When a task reveals a non-obvious, reusable invariant or failure mode, add or
@@ -187,6 +190,11 @@ Removing a sentinel also does not protect a restore that has already read it.
   `internal/databases/mongo/binary/backup_cursor.go` and `backup.go`.
 
 ## Validation and handoff
+
+- For external Greenplum backups, a finished backup label belongs to one
+  stanza. The recovery boundary is the common distributed restore point
+  recorded after every component backup. The regression test is
+  `docker/gp_tests/scripts/tests/pgbackrest_full_restore.sh`.
 
 - MongoDB binary and Redis AOF/TS backups share `WALG_BACKUP_FILE_PART_SIZE` and
   `internal/fileparts`.

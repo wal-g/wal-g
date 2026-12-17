@@ -102,7 +102,7 @@ func TestOrdinaryDeletePreflightsAllSegments(t *testing.T) {
 						}
 						target, err := h.FindTargetByName(targetName)
 						require.NoError(t, err)
-						err = h.dispatchDeleteCmd(t.Context(), target, kind)
+						err = h.dispatchDeleteCmd(t.Context(), target, kind, nil)
 						require.Error(t, err)
 						require.Zero(t, writes.Load(), "preflight must stop the entire command before any storage writes")
 						entries, readErr := os.ReadDir(temporary)
@@ -134,7 +134,7 @@ func TestOrdinaryDeleteExecutesPreparedSegments(t *testing.T) {
 				}
 				target, err := h.FindTargetByName(name)
 				require.NoError(t, err)
-				require.NoError(t, h.dispatchDeleteCmd(t.Context(), target, kind))
+				require.NoError(t, h.dispatchDeleteCmd(t.Context(), target, kind, nil))
 				for id := 0; id < 2; id++ {
 					base := root.GetSubFolder(FormatSegmentStoragePrefix(id)).GetSubFolder(utility.BaseBackupPath)
 					exists, err := base.Exists(t.Context(), firstSegBackup+"/payload")
@@ -154,8 +154,8 @@ func TestSegmentProtectionEmptyCatalogAndMissingMapping(t *testing.T) {
 	_, err := NewSegDeleteHandler(t.Context(), root, 0, DeleteArgs{}, SegDeleteTarget)
 	require.NoError(t, err)
 	populated := preflightClusterFixture(t)
-	base := populated.GetSubFolder(FormatSegmentStoragePrefix(0)).GetSubFolder(utility.BaseBackupPath)
+	base := populated.GetSubFolder(FormatSegmentStoragePrefix(1)).GetSubFolder(utility.BaseBackupPath)
 	require.NoError(t, base.DeleteObjects(t.Context(), []storage.Object{storage.NewLocalObject(firstSegBackup+utility.SentinelSuffix, time.Time{}, 0)}))
-	_, err = NewSegDeleteHandler(t.Context(), populated, 0, DeleteArgs{}, SegDeleteTarget)
-	require.ErrorContains(t, err, "missing mapped segment backup")
+	_, err = NewSegDeleteHandler(t.Context(), populated, 1, DeleteArgs{}, SegDeleteTarget)
+	require.ErrorContains(t, err, "missing mapped segment backup for contentID 1: "+firstSegBackup+" (cluster backup backup_1)")
 }

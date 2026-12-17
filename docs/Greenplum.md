@@ -325,3 +325,56 @@ If you want to secect special backup for check, you can add it`s name:
 ```bash
 wal-g check-ao-aocs-length --check-backup --backup-name=backup_name
 ```
+### Restoring a Greenplum 6 cluster from pgBackRest
+
+The GP binary can read a shared repository written by [Arenadata's
+pgBackRest 2.54.2](https://github.com/arenadata/pgbackrest/tree/50901771c9fac025f53c271e4d44de6609963517).
+This is a **component restore** for online format-5 full backups, not a way
+to convert an arbitrary collection of segment backups into a consistent cluster.
+Do not use the native WAL-G backup label, segment prefix, or `LATEST`.
+
+1. On the producer, use one stanza per content (including the coordinator,
+   normally `seg-1`). Use `fork=GPDB`, `compress-type=gz`, `repo1-block=n`;
+   `repo1-bundle=y` is supported. Take a full backup on each primary, e.g.
+   `PGOPTIONS='-c gp_session_role=utility' pgbackrest --stanza=seg0 --type=full backup`.
+   Save the topology and, for each content, its stanza, exact full label and
+   archive ID (`db-version`-`db-id` **of that backup**, e.g. `9.4-1`).
+2. After **all** backups finish, create a unique distributed named restore
+   point using `gp_create_restore_point()` on the coordinator (`gp_pitr` on
+   GP6). Switch WAL on every primary and coordinator; retain and verify
+   archive continuity from each backup through its restore-point record.
+   For an existing backup obtain this metadata from the producer. Do not
+   start if a component or a common recovery target is unaccounted for.
+   See the [Greengage procedure](https://docs.arenadata.io/ru/blog/current/ADB/greengage-backup.html).
+3. Use a separate, offline target with compatible binaries and the same
+   content mapping. On each host run as the database OS user. Point WAL-G
+   at the **repository root**, e.g. `{"WALG_FILE_PREFIX":"/mnt/pgbackrest"}`
+   or `{"WALG_S3_PREFIX":"s3://bucket/repo"}`, using read-only access.
+   The parent directory must exist and the target PGDATA must **not** exist.
+   Example for one primary (substitute its actual metadata):
+
+   ```sh
+   wal-g --config /etc/wal-g/restore.json pgbackrest backup-fetch seg0 20250430-211837F /restore/seg0
+   ```
+
+4. In that component's GP6 `recovery.conf`, configure:
+
+   ```ini
+   restore_command = '/usr/bin/wal-g --config /etc/wal-g/restore.json pgbackrest wal-fetch seg0 9.4-1 "%f" "%p"'
+   recovery_target_name = 'rp_1'
+   ```
+
+   Repeat for each primary and the coordinator, changing stanza/archive ID,
+   **not** the target name. Isolate the target from clients, source hosts and
+   writable source archives. Review restored config/paths, disable archiving
+   to the original repository, sync restored files to disk, then start with
+   the cluster tools. Verify each component reached the named point in its
+   log and validate distributed data before admitting traffic. Rebuild mirrors
+   separately. After a fetch error do not start or reuse its partial PGDATA.
+
+The integration test uses Open-GPDB 6, local repository storage and no
+mirrors. This recipe does not cover GP7, tablespaces, linked paths,
+encrypted repositories, block-incremental, differential or incremental
+backups. It is not a restore procedure for those layouts. A run on Open-GPDB
+is not certification of a specific ADB Enterprise build: rehearse the
+restore with the matching vendor binaries before relying on it.
