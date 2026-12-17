@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 
 	"github.com/pkg/errors"
@@ -82,7 +83,7 @@ func (spec *TablespaceSpec) location(symlinkName string) (TablespaceLocation, bo
 }
 
 func (spec *TablespaceSpec) setBasePrefix(basePrefix string) {
-	spec.basePrefix = utility.NormalizePath(basePrefix)
+	spec.basePrefix = utility.NormalizePath(filepath.ToSlash(basePrefix))
 }
 
 func (spec *TablespaceSpec) BasePrefix() (string, bool) {
@@ -93,7 +94,7 @@ func (spec *TablespaceSpec) BasePrefix() (string, bool) {
 }
 
 func (spec *TablespaceSpec) addTablespace(symlinkName string, actualLocation string) {
-	actualLocation = utility.NormalizePath(actualLocation)
+	actualLocation = utility.NormalizePath(filepath.ToSlash(actualLocation))
 	spec.tablespaceNames = append(spec.tablespaceNames, symlinkName)
 	spec.tablespaceLocationMap[symlinkName] = TablespaceLocation{
 		Location: actualLocation,
@@ -184,13 +185,13 @@ func (spec *TablespaceSpec) EnsureSymlinkExist(location TablespaceLocation) erro
 	linktarget, err := os.Readlink(linkpath)
 	if err != nil {
 		// create symlink if not exist
-		err = os.Symlink(location.Location, linkpath)
+		err = createTablespaceSymlink(location.Location, linkpath)
 		if err != nil {
 			return err
 		}
 	} else {
 		// check symlink exists
-		if linktarget != location.Location {
+		if !tablespaceTargetsEqual(linktarget, location.Location) {
 			return errors.Errorf("symlink %v having incorrect target", linkpath)
 		}
 		tracelog.WarningLogger.Printf("Symlink %v already exists", linkpath)

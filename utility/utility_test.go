@@ -6,6 +6,7 @@ import (
 	"io"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -407,6 +408,17 @@ func TestGetSubdirectoryRelativePath_NormalizedDirectory(t *testing.T) {
 
 func TestGetSubdirectoryRelativePath_NotNormalizedDirectory(t *testing.T) {
 	assert.Equal(t, "ismirn0ff/documents", utility.GetSubdirectoryRelativePath("/home/ismirn0ff/documents/", "/home/"))
+}
+
+func TestPathHelpers_NativeSeparators(t *testing.T) {
+	nativeRoot := filepath.FromSlash("/home/ismirn0ff")
+	nativeSub := filepath.FromSlash("/home/ismirn0ff/documents")
+
+	assert.True(t, utility.PathsEqual("/home/ismirn0ff", nativeRoot))
+	assert.True(t, utility.IsInDirectory("/home/ismirn0ff/documents", nativeRoot))
+	assert.True(t, utility.IsInDirectory(nativeSub, "/home/ismirn0ff"))
+	assert.Equal(t, "documents", utility.GetSubdirectoryRelativePath("/home/ismirn0ff/documents", nativeRoot))
+	assert.Equal(t, "documents", utility.GetSubdirectoryRelativePath(nativeSub, "/home/ismirn0ff"))
 }
 
 func TestStripWalFileName_NonValidInput(t *testing.T) {
