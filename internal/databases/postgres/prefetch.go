@@ -132,6 +132,9 @@ func (bundle *Bundle) prefaultHandleTar(ctx context.Context, path string, info o
 	if excluded && !isDir {
 		return nil
 	}
+	// Only regular files are prefaulted; skip non-regular entries (directories,
+	// symlinks, junctions) before tar.FileInfoHeader, while still letting
+	// excluded directories fall through to return filepath.SkipDir below.
 	if !excluded && !info.Mode().IsRegular() {
 		return nil
 	}
