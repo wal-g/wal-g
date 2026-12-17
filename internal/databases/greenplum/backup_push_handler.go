@@ -178,8 +178,6 @@ func (bh *BackupHandler) HandleBackupPush(ctx context.Context) {
 	bh.currBackupInfo.startTime = utility.TimeNowCrossPlatformUTC()
 	initGpLog(bh.arguments.logsDir)
 
-	// Must capture before uploadSentinel: it calls uploader.ChangeDirectory(basebackups_005),
-	// which mutates the uploader's stored folder in place.
 	rootFolder := bh.workers.Uploader.Folder()
 
 	err := bh.checkPrerequisites(ctx)
@@ -229,13 +227,8 @@ func (bh *BackupHandler) HandleBackupPush(ctx context.Context) {
 
 	sentinelDto := NewBackupSentinelDto(&bh.currBackupInfo, &bh.prevBackupInfo,
 		restoreLSNs, bh.arguments.userData, bh.arguments.isPermanent)
-	err = bh.uploadSentinel(ctx, sentinelDto)
-	if err != nil {
-		tracelog.ErrorLogger.Printf("Failed to upload sentinel file for backup: %s", bh.currBackupInfo.backupName)
-		tracelog.ErrorLogger.FatalError(err)
-	}
-
-	err = bh.uploadRestorePointMetadata(ctx, restoreLSNs, timeLine, timelineBySegment)
+	point := bh.restorePointMetadata(restoreLSNs, timeLine, timelineBySegment)
+	err = publishBackup(ctx, rootFolder, &sentinelDto, &point)
 	tracelog.ErrorLogger.FatalOnError(err)
 
 	bh.handleSharedSize(ctx, rootFolder)
@@ -296,18 +289,17 @@ func (bh *BackupHandler) handleJournalInfo(ctx context.Context, rootFolder stora
 	tracelog.InfoLogger.Printf("uploaded journal info for %s", bh.currBackupInfo.backupName)
 }
 
-func (bh *BackupHandler) uploadRestorePointMetadata(
-	ctx context.Context,
+func (bh *BackupHandler) restorePointMetadata(
 	restoreLSNs map[int]string,
 	timeLine uint32,
 	timelineBySegment map[int]uint32,
-) (err error) {
+) RestorePointMetadata {
 	hostname, err := os.Hostname()
 	if err != nil {
 		tracelog.WarningLogger.Printf("Failed to fetch the hostname for metadata, leaving empty: %v", err)
 	}
 
-	meta := RestorePointMetadata{
+	return RestorePointMetadata{
 		Name:              bh.currBackupInfo.backupName,
 		StartTime:         bh.currBackupInfo.startTime,
 		FinishTime:        bh.currBackupInfo.finishTime,
@@ -319,15 +311,6 @@ func (bh *BackupHandler) uploadRestorePointMetadata(
 		TimeLine:          timeLine,
 		TimelineBySegment: timelineBySegment,
 	}
-
-	metaFileName := RestorePointMetadataFileName(meta.Name)
-	tracelog.InfoLogger.Printf("Uploading restore point metadata file %s", metaFileName)
-	tracelog.InfoLogger.Println(meta.String())
-
-	if err := internal.UploadDto(ctx, bh.workers.Uploader.Folder(), meta, metaFileName); err != nil {
-		return fmt.Errorf("upload metadata file for restore point %s: %w", meta.Name, err)
-	}
-	return nil
 }
 
 func (bh *BackupHandler) waitSegmentBackups() error {
@@ -493,16 +476,6 @@ func (bh *BackupHandler) checkPrerequisites(ctx context.Context) (err error) {
 
 	tracelog.InfoLogger.Printf("Checking backup prerequisites: OK")
 	return nil
-}
-
-//nolint:gocritic
-func (bh *BackupHandler) uploadSentinel(ctx context.Context, sentinelDto BackupSentinelDto) (err error) {
-	tracelog.InfoLogger.Println("Uploading sentinel file")
-	tracelog.InfoLogger.Println(sentinelDto.String())
-
-	sentinelUploader := bh.workers.Uploader
-	sentinelUploader.ChangeDirectory(utility.BaseBackupPath)
-	return internal.UploadSentinel(ctx, sentinelUploader, sentinelDto, bh.currBackupInfo.backupName)
 }
 
 //nolint:unused
