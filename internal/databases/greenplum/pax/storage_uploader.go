@@ -17,15 +17,14 @@ import (
 // and decides per file whether to skip (already in storage from a prior backup)
 // or upload whole.
 type StorageUploader struct {
-	uploader              internal.Uploader
-	baseFiles             BackupFiles
-	meta                  *FilesMetadataDTO
-	metaMutex             sync.Mutex
-	crypter               crypto.Crypter
-	bundleFiles           internal.BundleFiles
-	deduplicationAgeLimit time.Duration
-	deduplicationMinAge   time.Time
-	newPaxFilesID         string
+	uploader            internal.Uploader
+	baseFiles           BackupFiles
+	meta                *FilesMetadataDTO
+	metaMutex           sync.Mutex
+	crypter             crypto.Crypter
+	bundleFiles         internal.BundleFiles
+	deduplicationMinAge time.Time
+	newPaxFilesID       string
 }
 
 func NewStorageUploader(uploader internal.Uploader, baseFiles BackupFiles, crypter crypto.Crypter,
@@ -35,14 +34,13 @@ func NewStorageUploader(uploader internal.Uploader, baseFiles BackupFiles, crypt
 	paxFileUploader := internal.NewRegularUploader(nil, uploader.Folder())
 
 	return &StorageUploader{
-		uploader:              paxFileUploader,
-		baseFiles:             baseFiles,
-		meta:                  NewFilesMetadataDTO(),
-		crypter:               crypter,
-		bundleFiles:           files,
-		deduplicationAgeLimit: deduplicationAgeLimit,
-		deduplicationMinAge:   time.Now().Add(-deduplicationAgeLimit),
-		newPaxFilesID:         newPaxFilesID,
+		uploader:            paxFileUploader,
+		baseFiles:           baseFiles,
+		meta:                NewFilesMetadataDTO(),
+		crypter:             crypter,
+		bundleFiles:         files,
+		deduplicationMinAge: time.Now().Add(-deduplicationAgeLimit),
+		newPaxFilesID:       newPaxFilesID,
 	}
 }
 
@@ -94,11 +92,14 @@ func (u *StorageUploader) addFile(ctx context.Context,
 
 	tracelog.DebugLogger.Printf("%s: PAX file already in storage as %s, will skip",
 		cfi.Header.Name, remoteFile.StoragePath)
-	return u.skipUpload(cfi, meta, remoteFile.StoragePath, remoteFile.InitialUploadTS)
+	return u.skipUpload(ctx, cfi, meta, remoteFile.StoragePath, remoteFile.InitialUploadTS)
 }
 
-func (u *StorageUploader) skipUpload(cfi *internal.ComposeFileInfo, meta RelFileMetadata,
+func (u *StorageUploader) skipUpload(ctx context.Context, cfi *internal.ComposeFileInfo, meta RelFileMetadata,
 	storageKey string, initialUploadTS time.Time) error {
+	if err := storage.ExtendRetention(ctx, u.uploader.Folder(), path.Join(StoragePath, storageKey)); err != nil {
+		return err
+	}
 	u.addMetadata(cfi, storageKey, meta, true, initialUploadTS)
 	u.bundleFiles.AddSkippedFile(cfi.Header, cfi.FileInfo)
 	tracelog.DebugLogger.Printf("Skipping %s PAX file (already exists in storage as %s)", cfi.Path, storageKey)
@@ -110,7 +111,6 @@ func (u *StorageUploader) regularUpload(ctx context.Context,
 	storageKey := MakeFileStorageKey(meta.RelNameMd5, fileKey, u.newPaxFilesID)
 	tracelog.DebugLogger.Printf("Uploading %s PAX file to %s", cfi.Path, storageKey)
 
-	ctx = storage.WithAdditionalRetention(ctx, 24*time.Hour+u.deduplicationAgeLimit)
 	fileReadCloser, err := internal.StartReadingFile(ctx, cfi.Header, cfi.FileInfo, cfi.Path)
 	if err != nil {
 		return err

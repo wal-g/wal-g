@@ -519,6 +519,14 @@ func (mf Folder) listSpecificFolder(ctx context.Context, folder NamedFolder) ([]
 	return objects, subFolders, nil
 }
 
+// ExtendRetention uses the same destination selected for the segment backup.
+func (mf Folder) ExtendRetention(ctx context.Context, key string) error {
+	if err := EnsureSingleStorageIsUsed(mf); err != nil {
+		return err
+	}
+	return storage.ExtendRetention(ctx, mf.usedFolders[0].Folder, key)
+}
+
 // PutObject puts the object to multiple storages.
 // A specific implementation is selected using policies.Policies
 func (mf Folder) PutObject(ctx context.Context, name string, content io.Reader) error {

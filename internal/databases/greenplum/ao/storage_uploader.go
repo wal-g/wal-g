@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,8 +32,7 @@ type StorageUploader struct {
 	bundleFiles   internal.BundleFiles
 	isIncremental bool
 	// minimal age to use the AO/AOCS file deduplication
-	deduplicationMinAge   time.Time
-	deduplicationAgeLimit time.Duration
+	deduplicationMinAge time.Time
 	// unique identifier of the new AO/AOCS segments created by this uploader
 	newAoSegFilesID string
 }
@@ -48,15 +48,14 @@ func NewStorageUploader(uploader internal.Uploader, baseAoFiles BackupFiles,
 	aoSegUploader := internal.NewRegularUploader(nil, uploader.Folder())
 
 	return &StorageUploader{
-		uploader:              aoSegUploader,
-		baseAoFiles:           baseAoFiles,
-		meta:                  NewFilesMetadataDTO(),
-		crypter:               crypter,
-		bundleFiles:           files,
-		isIncremental:         isIncremental,
-		deduplicationAgeLimit: deduplicationAgeLimit,
-		deduplicationMinAge:   time.Now().Add(-deduplicationAgeLimit),
-		newAoSegFilesID:       newAoSegFilesID,
+		uploader:            aoSegUploader,
+		baseAoFiles:         baseAoFiles,
+		meta:                NewFilesMetadataDTO(),
+		crypter:             crypter,
+		bundleFiles:         files,
+		isIncremental:       isIncremental,
+		deduplicationMinAge: time.Now().Add(-deduplicationAgeLimit),
+		newAoSegFilesID:     newAoSegFilesID,
 	}
 }
 
@@ -146,7 +145,7 @@ func (u *StorageUploader) addFile(ctx context.Context,
 	tracelog.DebugLogger.Printf(
 		"%s: ModCount %d, EOF %d, MTime %s match the remote file %s, will skip this file",
 		cfi.Header.Name, remoteFile.ModCount, remoteFile.EOF, remoteFile.MTime, remoteFile.StoragePath)
-	return u.skipAoUpload(cfi, aoMeta, remoteFile.StoragePath, remoteFile.InitialUploadTS, remoteFile.IsIncremented, remoteFile.Checksum)
+	return u.skipAoUpload(ctx, cfi, aoMeta, remoteFile)
 }
 
 func validateFileChecksum(ctx context.Context, path string, oldEOF int64, curEOF int64, previousChecksum string) (string, bool, error) {
@@ -188,12 +187,31 @@ func (u *StorageUploader) UploadedDataSize() (int64, error) {
 	return u.uploader.UploadedDataSize()
 }
 
-func (u *StorageUploader) skipAoUpload(cfi *internal.ComposeFileInfo, aoMeta RelFileMetadata, storageKey string,
-	initialUploadTS time.Time, isIncremented bool, checksum string) error {
-	u.addAoFileMetadata(cfi, storageKey, aoMeta, true, isIncremented, initialUploadTS, checksum)
+func (u *StorageUploader) skipAoUpload(ctx context.Context, cfi *internal.ComposeFileInfo, aoMeta RelFileMetadata,
+	remoteFile *BackupFileDesc) error {
+	storageKey := remoteFile.StoragePath
+	if err := u.extendChainRetention(ctx, storageKey); err != nil {
+		return err
+	}
+	u.addAoFileMetadata(cfi, storageKey, aoMeta, true, remoteFile.IsIncremented, remoteFile.InitialUploadTS, remoteFile.Checksum)
 	u.bundleFiles.AddSkippedFile(cfi.Header, cfi.FileInfo)
 	tracelog.DebugLogger.Printf("Skipping %s AO relfile (already exists in storage as %s)", cfi.Path, storageKey)
 	return nil
+}
+
+// makeDeltaFileStorageKey appends each modification count before KeySuffix.
+// Undo one append at a time to renew every delta and the original full file.
+func (u *StorageUploader) extendChainRetention(ctx context.Context, key string) error {
+	for {
+		if err := storage.ExtendRetention(ctx, u.uploader.Folder(), path.Join(StoragePath, key)); err != nil {
+			return err
+		}
+		i := strings.LastIndex(key, DeltaDelimiter)
+		if i < 0 {
+			return nil
+		}
+		key = key[:i] + KeySuffix
+	}
 }
 
 func getCheckSum(ctx context.Context, filePath string, eof int64) (string, error) {
@@ -245,6 +263,9 @@ func (u *StorageUploader) regularAoUpload(ctx context.Context,
 func (u *StorageUploader) incrementalAoUpload(ctx context.Context,
 	baseFileStorageKey string,
 	cfi *internal.ComposeFileInfo, aoMeta RelFileMetadata, baseFileEOF int64, initialUploadTS time.Time, checksum string) error {
+	if err := u.extendChainRetention(ctx, baseFileStorageKey); err != nil {
+		return err
+	}
 	storageKey := makeDeltaFileStorageKey(baseFileStorageKey, aoMeta.modCount)
 	tracelog.DebugLogger.Printf("Uploading %s AO relfile delta to %s", cfi.Path, storageKey)
 
@@ -270,7 +291,6 @@ func (u *StorageUploader) incrementalAoUpload(ctx context.Context,
 }
 
 func (u *StorageUploader) upload(ctx context.Context, reader io.Reader, storageKey string) error {
-	ctx = storage.WithAdditionalRetention(ctx, 24*time.Hour+u.deduplicationAgeLimit)
 	uploadContents := internal.CompressAndEncrypt(ctx, reader, u.uploader.Compression(), u.crypter)
 	uploadPath := path.Join(StoragePath, storageKey)
 	return u.uploader.Upload(ctx, uploadPath, uploadContents)
