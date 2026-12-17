@@ -70,7 +70,7 @@ func checkDBDirectoryForUnwrapNew(dbDataDirectory string, sentinelDto BackupSent
 func (backup *Backup) unwrapNew(
 	ctx context.Context,
 	dbDataDirectory string, filesToUnwrap map[string]bool,
-	createIncrementalFiles, skipRedundantTars bool, extractProv ExtractProvider) (*UnwrapResult, error) {
+	createIncrementalFiles, skipRedundantTars, isRestoreTarget bool, extractProv ExtractProvider) (*UnwrapResult, error) {
 	useNewUnwrapImplementation = true
 	err := checkDBDirectoryForUnwrapNew(dbDataDirectory, *backup.SentinelDto, *backup.FilesMetadataDto)
 	if err != nil {
@@ -83,12 +83,14 @@ func (backup *Backup) unwrapNew(
 		return nil, err
 	}
 
-	// Check name for backwards compatibility. Will check for `pg_control` if WALG version of backup.
-	needPgControl := IsPgControlRequired(*backup)
-
-	if len(sequentialTarsToExtract) == 0 && needPgControl {
-		return nil, newPgControlNotFoundError()
+	if isRestoreTarget {
+		if err := checkLabelTars(*backup, sequentialTarsToExtract); err != nil {
+			return nil, err
+		}
 	}
+
+	// Check name for backwards compatibility. Will extract `pg_control` if WALG version of backup.
+	needPgControl := IsPgControlRequired(*backup)
 
 	err = internal.ExtractAll(ctx, tarInterpreter, concurrentTarsToExtract)
 	if _, ok := err.(internal.NoFilesToExtractError); ok {
@@ -100,7 +102,7 @@ func (backup *Backup) unwrapNew(
 		return nil, err
 	}
 
-	if needPgControl {
+	if needPgControl && len(sequentialTarsToExtract) > 0 {
 		err = internal.ExtractAll(ctx, tarInterpreter, sequentialTarsToExtract)
 		if err != nil {
 			return nil, errors.Wrap(err, "failed to extract pg_control")

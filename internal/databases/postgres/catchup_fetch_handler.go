@@ -25,9 +25,9 @@ func HandleCatchupFetch(ctx context.Context, folder storage.Folder, dbDirectory,
 
 	// testing the new unwrap implementation
 	if useNewUnwrap {
-		_, err = pgBackup.unwrapNew(ctx, dbDirectory, filesToUnwrap, true, false, ExtractProviderImpl{})
+		_, err = pgBackup.unwrapNew(ctx, dbDirectory, filesToUnwrap, true, false, true, ExtractProviderImpl{})
 	} else {
-		err = pgBackup.unwrapOld(ctx, dbDirectory, filesToUnwrap, true, ExtractProviderImpl{})
+		err = pgBackup.unwrapOld(ctx, dbDirectory, filesToUnwrap, true, true, ExtractProviderImpl{})
 	}
 
 	tracelog.ErrorLogger.FatalfOnError("Failed unwrap backup: %v", err)

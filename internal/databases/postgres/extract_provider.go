@@ -3,7 +3,9 @@ package postgres
 import (
 	"context"
 
+	"github.com/spf13/viper"
 	"github.com/wal-g/wal-g/internal"
+	conf "github.com/wal-g/wal-g/internal/config"
 )
 
 type ExtractProvider interface {
@@ -28,7 +30,9 @@ func (t ExtractProviderImpl) Get(
 	createNewIncrementalFiles bool,
 ) (IncrementalTarInterpreter, []internal.ReaderMaker, []internal.ReaderMaker, error) {
 	interpreter := t.getTarInterpreter(dbDataDir, backup, filesToUnwrap, createNewIncrementalFiles)
-	concurrentTarsToExtract, sequentialTarsToExtract, err := t.FilesToExtractProviderImpl.Get(ctx, backup, filesToUnwrap, skipRedundantTars)
+	filesProvider := t.FilesToExtractProviderImpl
+	filesProvider.FailOnTarsCheck = viper.GetBool(conf.FailOnTarsCheckSetting)
+	concurrentTarsToExtract, sequentialTarsToExtract, err := filesProvider.Get(ctx, backup, filesToUnwrap, skipRedundantTars)
 	return interpreter, concurrentTarsToExtract, sequentialTarsToExtract, err
 }
 

@@ -1,0 +1,6 @@
+{
+  "WALE_S3_PREFIX": "s3://backupfetchmissingtarbucket",
+  "WALG_DELTA_MAX_STEPS": "6",
+  "WALG_TAR_SIZE_THRESHOLD": "1000000",
+  "WALG_PGP_KEY_PATH": "/tmp/PGP_KEY"
+}

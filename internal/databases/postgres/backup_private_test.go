@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/wal-g/wal-g/internal"
+	"github.com/wal-g/wal-g/pkg/storages/memory"
 	"github.com/wal-g/wal-g/utility"
 )
 
@@ -106,4 +109,46 @@ func TestIsDirectoryEmpty_ReturnsTrue_WhenWhitelistFilesInDirectory(t *testing.T
 	actual, _ := utility.IsDirectoryEmpty(dir, whitelistRegexp)
 
 	assert.True(t, actual)
+}
+
+func TestCheckLabelTars(t *testing.T) {
+	makeTars := func(names ...string) []internal.ReaderMaker {
+		tars := make([]internal.ReaderMaker, 0, len(names))
+		for _, name := range names {
+			tars = append(tars, internal.NewStorageReaderMaker(nil, name))
+		}
+		return tars
+	}
+	newBackup := func(tarFileSets map[string][]string) Backup {
+		backup, err := NewBackup(memory.NewFolder("", memory.NewKVS()), "base_000000010000000000000002")
+		require.NoError(t, err)
+		backup.SentinelDto = &BackupSentinelDto{}
+		backup.FilesMetadataDto = &FilesMetadataDto{TarFileSets: tarFileSets}
+		return backup
+	}
+	withLabel := newBackup(map[string][]string{"part_001.tar.br": {"base/1/1"}, "backup_label.tar.br": {"backup_label"}})
+	withoutLabel := newBackup(map[string][]string{"part_001.tar.br": {"base/1/1"}, "": nil})
+
+	assert.NoError(t, checkLabelTars(withLabel, makeTars("pg_control.tar.br", "backup_label.tar.br")))
+	assert.NoError(t, checkLabelTars(withoutLabel, makeTars("pg_control.tar")))
+
+	err := checkLabelTars(withLabel, makeTars("backup_label.tar.br"))
+	assert.ErrorAs(t, err, &PgControlNotFoundError{})
+
+	err = checkLabelTars(withLabel, makeTars("pg_control.tar.br"))
+	assert.ErrorAs(t, err, &MissingTarsError{})
+	assert.ErrorContains(t, err, "[backup_label.tar.br]")
+
+	// Without files metadata only pg_control is checked.
+	noMetadata := newBackup(nil)
+	noMetadata.FilesMetadataDto = nil
+	assert.NoError(t, checkLabelTars(noMetadata, makeTars("pg_control.tar.br")))
+	err = checkLabelTars(noMetadata, nil)
+	assert.ErrorAs(t, err, &PgControlNotFoundError{})
+
+	// A full WAL-E backup has no pg_control tar.
+	walE, err := NewBackup(memory.NewFolder("", memory.NewKVS()), "base_000000010000000000000002_00000040")
+	require.NoError(t, err)
+	walE.SentinelDto = &BackupSentinelDto{}
+	assert.NoError(t, checkLabelTars(walE, nil))
 }

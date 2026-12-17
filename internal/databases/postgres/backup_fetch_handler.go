@@ -64,7 +64,7 @@ func chooseTablespaceSpecification(sentinelDtoSpec, spec *TablespaceSpec) *Table
 // TODO : unit tests
 // deltaFetchRecursion function composes Backup object and recursively searches for necessary base backup
 func deltaFetchRecursionOld(ctx context.Context, backup Backup, rootFolder storage.Folder, dbDataDirectory string,
-	tablespaceSpec *TablespaceSpec, filesToUnwrap map[string]bool, extractProv ExtractProvider) error {
+	tablespaceSpec *TablespaceSpec, filesToUnwrap map[string]bool, isRestoreTarget bool, extractProv ExtractProvider) error {
 	sentinelDto, filesMetaDto, err := backup.GetSentinelAndFilesMetadata(ctx)
 	if err != nil {
 		return err
@@ -92,7 +92,8 @@ func deltaFetchRecursionOld(ctx context.Context, backup Backup, rootFolder stora
 		if err != nil {
 			return err
 		}
-		err = deltaFetchRecursionOld(ctx, incrementFrom, rootFolder, dbDataDirectory, tablespaceSpec, baseFilesToUnwrap, extractProv)
+		err = deltaFetchRecursionOld(ctx, incrementFrom, rootFolder, dbDataDirectory, tablespaceSpec, baseFilesToUnwrap,
+			false, extractProv)
 		if err != nil {
 			return err
 		}
@@ -102,7 +103,7 @@ func deltaFetchRecursionOld(ctx context.Context, backup Backup, rootFolder stora
 			*(sentinelDto.BackupStartLSN))
 	}
 
-	return backup.unwrapToEmptyDirectory(ctx, dbDataDirectory, filesToUnwrap, false, extractProv)
+	return backup.unwrapToEmptyDirectory(ctx, dbDataDirectory, filesToUnwrap, false, isRestoreTarget, extractProv)
 }
 
 func GetFetcherOld(dbDataDirectory, fileMask, restoreSpecPath string, extractProv ExtractProvider) internal.Fetcher {
@@ -120,7 +121,8 @@ func GetFetcherOld(dbDataDirectory, fileMask, restoreSpecPath string, extractPro
 			tracelog.ErrorLogger.FatalfOnError(errMessage, err)
 		}
 
-		err = deltaFetchRecursionOld(ctx, pgBackup, rootFolder, utility.ResolveSymlink(dbDataDirectory), spec, filesToUnwrap, extractProv)
+		err = deltaFetchRecursionOld(ctx, pgBackup, rootFolder, utility.ResolveSymlink(dbDataDirectory), spec, filesToUnwrap,
+			true, extractProv)
 		tracelog.ErrorLogger.FatalfOnError("Failed to fetch backup: %v\n", err)
 	}
 }
