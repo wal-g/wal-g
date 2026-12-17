@@ -35,17 +35,18 @@ func (folder *Folder) ExtendRetention(ctx context.Context, key string) error {
 			RetainUntilDate: &deadline,
 		},
 	})
-	if err == nil {
-		return nil
+	if err != nil {
+		// S3 can reject a shorter lock, or the write may have succeeded despite a lost response.
+		current, checkErr := folder.headObject(ctx, key)
+		if checkErr == nil &&
+			current != nil &&
+			current.ObjectLockRetainUntilDate != nil &&
+			!current.ObjectLockRetainUntilDate.Before(deadline) &&
+			(current.ObjectLockMode == mode || current.ObjectLockMode == types.ObjectLockModeCompliance) {
+			return nil
+		}
+		return fmt.Errorf("extend retention for S3 object %q: %w", folder.path+key, err)
 	}
 
-	// Older uploads included the full deduplication window. S3 can reject a
-	// shorter lock, or the write may have succeeded despite a lost response.
-	current, checkErr := folder.headObject(ctx, key)
-	if checkErr == nil && current != nil && current.ObjectLockRetainUntilDate != nil &&
-		!current.ObjectLockRetainUntilDate.Before(deadline) &&
-		(current.ObjectLockMode == mode || current.ObjectLockMode == types.ObjectLockModeCompliance) {
-		return nil
-	}
-	return fmt.Errorf("extend retention for S3 object %q: %w", folder.path+key, err)
+	return nil
 }
