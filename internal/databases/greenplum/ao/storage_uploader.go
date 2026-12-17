@@ -191,6 +191,7 @@ func (u *StorageUploader) skipAoUpload(ctx context.Context, cfi *internal.Compos
 	remoteFile *BackupFileDesc) error {
 	storageKey := remoteFile.StoragePath
 	if err := u.extendChainRetention(ctx, storageKey); err != nil {
+		tracelog.WarningLogger.Printf("%s: %v", cfi.Header.Name, err)
 		return err
 	}
 	u.addAoFileMetadata(cfi, storageKey, aoMeta, true, remoteFile.IsIncremented, remoteFile.InitialUploadTS, remoteFile.Checksum)
@@ -199,12 +200,12 @@ func (u *StorageUploader) skipAoUpload(ctx context.Context, cfi *internal.Compos
 	return nil
 }
 
-// makeDeltaFileStorageKey appends each modification count before KeySuffix.
-// Undo one append at a time to renew every delta and the original full file.
+// Reverse makeDeltaFileStorageKey to reach the full file without listing storage.
 func (u *StorageUploader) extendChainRetention(ctx context.Context, key string) error {
 	for {
-		if err := storage.ExtendRetention(ctx, u.uploader.Folder(), path.Join(StoragePath, key)); err != nil {
-			return err
+		objectPath := path.Join(StoragePath, key)
+		if err := storage.ExtendRetention(ctx, u.uploader.Folder(), objectPath); err != nil {
+			return errors.Wrapf(err, "failed to extend retention for AO object %q", objectPath)
 		}
 		i := strings.LastIndex(key, DeltaDelimiter)
 		if i < 0 {

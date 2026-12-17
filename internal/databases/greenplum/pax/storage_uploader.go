@@ -97,7 +97,10 @@ func (u *StorageUploader) addFile(ctx context.Context,
 
 func (u *StorageUploader) skipUpload(ctx context.Context, cfi *internal.ComposeFileInfo, meta RelFileMetadata,
 	storageKey string, initialUploadTS time.Time) error {
-	if err := storage.ExtendRetention(ctx, u.uploader.Folder(), path.Join(StoragePath, storageKey)); err != nil {
+	objectPath := path.Join(StoragePath, storageKey)
+	if err := storage.ExtendRetention(ctx, u.uploader.Folder(), objectPath); err != nil {
+		tracelog.WarningLogger.Printf("%s: failed to extend retention for PAX object %q: %v",
+			cfi.Header.Name, objectPath, err)
 		return err
 	}
 	u.addMetadata(cfi, storageKey, meta, true, initialUploadTS)

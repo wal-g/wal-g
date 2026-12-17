@@ -3,8 +3,8 @@ package greenplum_test
 import (
 	"archive/tar"
 	"context"
-	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,6 +97,7 @@ func TestAOIncrementalRetention(t *testing.T) {
 	const (
 		previous = "old_D_5_D_7_aoseg"
 		delta    = "old_D_5_D_7_D_9_aoseg"
+		full     = "1009_13_relation_1663_1_9_new_aoseg"
 	)
 	data := []byte("base++")
 	filename := filepath.Join(t.TempDir(), "1663.1")
@@ -110,55 +111,41 @@ func TestAOIncrementalRetention(t *testing.T) {
 
 	for _, tc := range []struct {
 		name         string
-		skip         bool
+		baseEOF      int64
+		modCount     int64
 		retentionErr error
+		wantKey      string
 	}{
-		{name: "append"},
-		{name: "skip", skip: true},
-		{name: "fallback to full file", retentionErr: errors.New("retention denied")},
+		{"append", 4, 9, nil, delta},
+		{"skip", info.Size(), 7, nil, previous},
+		{"fallback to full file", 4, 9, errors.New("retention denied"), full},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			folder := &retentionFolder{Folder: memory.NewFolder("", memory.NewKVS()), err: tc.retentionErr}
 			base := &ao.BackupFileDesc{
 				StoragePath: previous, IsIncremented: true, MTime: info.ModTime(), InitialUploadTS: initial,
-				EOF: 4, ModCount: 7,
+				EOF: tc.baseEOF, ModCount: 7, Checksum: fmt.Sprintf("%x", xxh3.Hash128(data[:tc.baseEOF]).Bytes()),
 			}
-			modCount := int64(9)
-			if tc.skip {
-				base.EOF = info.Size()
-				modCount = base.ModCount
-			}
-			hash := xxh3.New128()
-			_, err := hash.Write(data[:base.EOF])
-			require.NoError(t, err)
-			base.Checksum = hex.EncodeToString(hash.Sum(nil))
 			uploader := ao.NewStorageUploader(internal.NewRegularUploader(nil, folder),
 				ao.BackupFiles{header.Name: base}, nil, &internal.RegularBundleFiles{}, true, 24*time.Hour, "new")
-			meta := ao.NewRelFileMetadata("relation", ao.AppendOptimized, info.Size(), modCount)
+			meta := ao.NewRelFileMetadata("relation", ao.AppendOptimized, info.Size(), tc.modCount)
 			require.NoError(t, uploader.AddFile(t.Context(), file, meta, walparser.NewBlockLocation(1009, 13, 1663, 1)))
 			got := uploader.GetFiles().Files[header.Name]
 			require.NotNil(t, got)
+			require.Equal(t, tc.wantKey, got.StoragePath)
+			require.Equal(t, tc.wantKey == previous, got.IsSkipped)
+			require.Equal(t, tc.wantKey != full, got.IsIncremented)
 			hasDelta, err := folder.Exists(t.Context(), "aosegments/"+delta)
 			require.NoError(t, err)
+			require.Equal(t, tc.wantKey == delta, hasDelta)
 			if tc.retentionErr != nil {
 				require.NotEmpty(t, folder.keys)
-				require.False(t, hasDelta)
-				require.False(t, got.IsIncremented)
-				require.Equal(t, "1009_13_relation_1663_1_9_new_aoseg", got.StoragePath)
 				return
 			}
 			require.ElementsMatch(t, []string{
 				"aosegments/old_aoseg", "aosegments/old_D_5_aoseg", "aosegments/" + previous,
 			}, folder.keys)
 			require.Equal(t, initial, got.InitialUploadTS)
-			require.True(t, got.IsIncremented)
-			require.Equal(t, tc.skip, got.IsSkipped)
-			require.Equal(t, !tc.skip, hasDelta)
-			if tc.skip {
-				require.Equal(t, previous, got.StoragePath)
-			} else {
-				require.Equal(t, delta, got.StoragePath)
-			}
 		})
 	}
 }

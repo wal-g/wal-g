@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wal-g/wal-g/pkg/storages/s3"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
@@ -44,17 +45,12 @@ func TestExtendRetentionFromConfig(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				methods = append(methods, r.Method)
-				if r.URL.Path != "/bucket/prefix/seg0/aosegments/old" {
-					t.Errorf("unexpected path %s", r.URL.Path)
-				}
+				assert.Equal(t, "/bucket/prefix/seg0/aosegments/old", r.URL.Path)
 				switch r.Method {
 				case http.MethodPut:
-					if !r.URL.Query().Has("retention") || r.Header.Get("X-Amz-Bypass-Governance-Retention") != "" {
-						t.Errorf("unexpected retention request %s", r.URL)
-					}
-					if err := xml.NewDecoder(r.Body).Decode(&lock); err != nil {
-						t.Error(err)
-					}
+					assert.True(t, r.URL.Query().Has("retention"))
+					assert.Empty(t, r.Header.Get("X-Amz-Bypass-Governance-Retention"))
+					assert.NoError(t, xml.NewDecoder(r.Body).Decode(&lock))
 					if tc.existingMode != "" {
 						w.WriteHeader(http.StatusForbidden)
 					}
