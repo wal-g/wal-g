@@ -55,8 +55,7 @@ func NewGpTarBallComposerMaker(relStorageMap ao.RelFileStorageMap, paxRelStorage
 func (maker *GpTarBallComposerMaker) Make(ctx context.Context, bundle *postgres.Bundle) (internal.TarBallComposer, error) {
 	// checksums verification is not supported in Greenplum (yet)
 	// TODO: Add support for checksum verification
-	// GPDB 6 and Cloudberry store the same split LSN in page layout version 14.
-	filePackerOptions := postgres.NewTarBallFilePackerOptions(false, false, false).WithAdditionalPageLayoutVersion(14)
+	filePackerOptions := postgres.NewTarBallFilePackerOptions(false, false, false)
 
 	baseFiles, err := maker.loadBaseFiles(ctx, bundle.IncrementFromName)
 	if err != nil {

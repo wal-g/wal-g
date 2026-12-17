@@ -70,7 +70,7 @@ Removing a sentinel also does not protect a restore that has already read it.
 - The Greenplum AO delta setting must apply before the PostgreSQL bundle skips files by mtime.
   AO files below the shared-storage threshold pass through the regular tar packer.
   Greenplum 6 and Cloudberry heap pages use layout version 14.
-  Their tar packer enables that version for the LSN scan.
+  The shared PostgreSQL page-header check accepts that layout for LSN scans and checksum verification.
   See `docker/gp_tests/scripts/tests/heap_only_delta_test.sh` for the segment manifests and restore checks.
 
 ## Storage and failure semantics

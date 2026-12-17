@@ -41,8 +41,10 @@ const (
 	SignatureMagicNumber byte = 0x55
 	invalidLsn           LSN  = 0
 	validFlags                = 7
-	layoutVersion             = 5 // We know WAL-G is compatibe with any page version that has LSN, including 64-bit xid patch version
 	headerSize                = 24
+
+	layoutVersion          = 5  // Includes PostgreSQL with the 64-bit XID patch.
+	greenplumLayoutVersion = 14 // Greenplum and Cloudberry use the same page LSN fields.
 
 	DefaultTablespace    = "base"
 	GlobalTablespace     = "global"
@@ -143,11 +145,6 @@ func ReadIncrementalFile(ctx context.Context,
 	fileSize int64,
 	lsn LSN,
 	deltaBitmap *roaring.Bitmap) (fileReader io.ReadCloser, size int64, err error) {
-	return readIncrementalFile(ctx, filePath, fileSize, lsn, deltaBitmap, 0)
-}
-
-func readIncrementalFile(ctx context.Context, filePath string, fileSize int64, lsn LSN,
-	deltaBitmap *roaring.Bitmap, additionalPageLayoutVersion uint16) (io.ReadCloser, int64, error) {
 	file, err := fsutil.OpenReadOnlyMayBeDirectIO(filePath)
 	if err != nil {
 		return nil, 0, err
@@ -159,10 +156,7 @@ func readIncrementalFile(ctx context.Context, filePath string, fileSize int64, l
 		Closer: file,
 	}
 
-	pageReader := &IncrementalPageReader{
-		PagedFile: fileReadSeekCloser, FileSize: fileSize, Lsn: lsn,
-		additionalPageLayoutVersion: additionalPageLayoutVersion,
-	}
+	pageReader := &IncrementalPageReader{fileReadSeekCloser, fileSize, lsn, nil, nil}
 	incrementSize, err := pageReader.initialize(deltaBitmap)
 	if err != nil {
 		utility.LoggedClose(file, "")
@@ -182,7 +176,7 @@ func ReadIncrementLocations(ctx context.Context, filePath string, fileSize int64
 		Seeker: file,
 		Closer: file,
 	}
-	pageReader := &IncrementalPageReader{PagedFile: fileReadSeekCloser, FileSize: fileSize, Lsn: lsn}
+	pageReader := &IncrementalPageReader{fileReadSeekCloser, fileSize, lsn, nil, nil}
 	err = pageReader.FullScanInitialize()
 	if err != nil {
 		return nil, err

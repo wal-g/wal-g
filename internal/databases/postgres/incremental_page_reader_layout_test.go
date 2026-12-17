@@ -21,18 +21,17 @@ func TestIncrementalPageReaderFullScanLayouts(t *testing.T) {
 	copy(source, fixture[2*DatabasePageSize:5*DatabasePageSize])
 
 	for _, tc := range []struct {
-		name             string
-		pageLayout       byte
-		additionalLayout uint16
-		corruptHeader    bool
-		wantError        bool
+		name          string
+		pageLayout    byte
+		corruptHeader bool
+		wantError     bool
 	}{
 		{name: "PostgreSQL default", pageLayout: 4},
-		{name: "Greenplum reader still accepts PostgreSQL", pageLayout: 4, additionalLayout: 14},
-		{name: "Greenplum and Cloudberry layout", pageLayout: 14, additionalLayout: 14},
-		{name: "PostgreSQL rejects layout 14", pageLayout: 14, wantError: true},
-		{name: "intermediate layout is unsupported", pageLayout: 13, additionalLayout: 14, wantError: true},
-		{name: "additional layout still requires valid header", pageLayout: 14, additionalLayout: 14, corruptHeader: true, wantError: true},
+		{name: "PostgreSQL layout 5", pageLayout: 5},
+		{name: "Greenplum and Cloudberry layout", pageLayout: 14},
+		{name: "unknown layout above 14", pageLayout: 15, wantError: true},
+		{name: "intermediate layout is unsupported", pageLayout: 13, wantError: true},
+		{name: "layout 14 still requires a valid header", pageLayout: 14, corruptHeader: true, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pages := bytes.Clone(source)
@@ -46,7 +45,7 @@ func TestIncrementalPageReaderFullScanLayouts(t *testing.T) {
 
 			path := filepath.Join(t.TempDir(), "relation")
 			require.NoError(t, os.WriteFile(path, pages, 0600))
-			reader, size, err := readIncrementalFile(t.Context(), path, int64(len(pages)), sampleLSN, nil, tc.additionalLayout)
+			reader, size, err := ReadIncrementalFile(t.Context(), path, int64(len(pages)), sampleLSN, nil)
 			if tc.wantError {
 				var invalid pgerrors.InvalidBlockError
 				require.ErrorAs(t, err, &invalid)

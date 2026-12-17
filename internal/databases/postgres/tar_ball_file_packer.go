@@ -34,10 +34,9 @@ func (err SkippedFileError) Error() string {
 }
 
 type TarBallFilePackerOptions struct {
-	additionalPageLayoutVersion uint16
-	verifyPageChecksums         bool
-	storeAllCorruptBlocks       bool
-	retryOnChecksumMismatch     bool
+	verifyPageChecksums     bool
+	storeAllCorruptBlocks   bool
+	retryOnChecksumMismatch bool
 }
 
 func NewTarBallFilePackerOptions(verifyPageChecksums, storeAllCorruptBlocks,
@@ -47,12 +46,6 @@ func NewTarBallFilePackerOptions(verifyPageChecksums, storeAllCorruptBlocks,
 		storeAllCorruptBlocks:   storeAllCorruptBlocks,
 		retryOnChecksumMismatch: retryOnChecksumMismatch,
 	}
-}
-
-// WithAdditionalPageLayoutVersion returns options that also accept version during an incremental scan.
-func (options TarBallFilePackerOptions) WithAdditionalPageLayoutVersion(version uint16) TarBallFilePackerOptions {
-	options.additionalPageLayoutVersion = version
-	return options
 }
 
 // TarBallFilePackerImpl is used to pack bundle file into tarball.
@@ -155,8 +148,7 @@ func (p *TarBallFilePackerImpl) createFileReadCloser(ctx context.Context, cfi *i
 			fileReadCloser, cfi.Header.Size, err =
 				orioledb.ReadIncrementalFile(ctx, cfi.Path, cfi.FileInfo.Size(), *p.IncrementFromChkpNum, bitmap)
 		} else {
-			fileReadCloser, cfi.Header.Size, err = readIncrementalFile(ctx, cfi.Path, cfi.FileInfo.Size(),
-				*p.incrementFromLsn, bitmap, p.options.additionalPageLayoutVersion)
+			fileReadCloser, cfi.Header.Size, err = ReadIncrementalFile(ctx, cfi.Path, cfi.FileInfo.Size(), *p.incrementFromLsn, bitmap)
 		}
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, internal.NewFileNotExistError(cfi.Path)

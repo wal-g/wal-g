@@ -24,9 +24,6 @@ type IncrementalPageReader struct {
 	Lsn       LSN
 	Next      []byte
 	Blocks    []uint32
-	// Zero keeps the standard PostgreSQL layout checks during a full scan.
-	// Greenplum and Cloudberry opt into layout 14 because it uses the same page LSN fields.
-	additionalPageLayoutVersion uint16
 }
 
 func (pageReader *IncrementalPageReader) Read(p []byte) (n int, err error) {
@@ -151,7 +148,7 @@ func (pageReader *IncrementalPageReader) WriteDiffMapToHeader(headerWriter io.Wr
 // It records new pages and initialized pages whose LSN is at or above the base LSN.
 func (pageReader *IncrementalPageReader) SelectNewValidPage(pageBytes []byte, blockNo uint32) (valid bool) {
 	pageHeader, _ := parsePostgresPageHeader(bytes.NewReader(pageBytes))
-	valid = pageHeader.isValid(pageReader.additionalPageLayoutVersion)
+	valid = pageHeader.isValid()
 
 	isNew := false
 
