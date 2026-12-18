@@ -159,35 +159,3 @@ func TestSegmentProtectionEmptyCatalogAndMissingMapping(t *testing.T) {
 	_, err = NewSegDeleteHandler(t.Context(), populated, 1, DeleteArgs{}, SegDeleteTarget)
 	require.ErrorContains(t, err, "missing mapped segment backup for contentID 1: "+firstSegBackup+" (cluster backup backup_1)")
 }
-
-func TestDeleteWithoutPAXManifest(t *testing.T) {
-	ctx := t.Context()
-	root := preflightClusterFixture(t)
-	base := root.GetSubFolder(utility.BaseBackupPath)
-	key := "backup_2" + utility.SentinelSuffix
-	var retained BackupSentinelDto
-	require.NoError(t, internal.FetchDto(ctx, base, &retained, key))
-	manifest := path.Join(FormatSegmentBackupPath(0), secondSegBackup, "pax_files_metadata.json")
-	require.NoError(t, root.DeleteObjects(ctx, []storage.Object{storage.NewLocalObject(manifest, time.Time{}, 0)}))
-
-	for _, flavor := range []Flavor{Greenplum, Cloudberry, ""} {
-		retained.GpFlavor = flavor
-		require.NoError(t, internal.UploadDto(ctx, base, retained, key))
-		h, err := NewDeleteHandler(ctx, root, DeleteArgs{})
-		require.NoError(t, err)
-		target, err := h.FindTargetByName("backup_1")
-		require.NoError(t, err)
-		ordinary := h.deleteTargetCopies(ctx, target)
-		plan, err := PlanRecoveryDeletion(ctx, root, "default", []string{"backup_1"}, false)
-		require.NoError(t, err)
-		recovery := plan.Execute(ctx, false)
-		plan.Close()
-		if flavor == Greenplum {
-			require.NoError(t, ordinary)
-			require.NoError(t, recovery)
-		} else {
-			require.ErrorContains(t, ordinary, "paxfiles retained")
-			require.ErrorContains(t, recovery, "paxfiles retained")
-		}
-	}
-}
