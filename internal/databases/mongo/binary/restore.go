@@ -161,17 +161,15 @@ func (restoreService *RestoreService) fixSystemData(
 		mongodProcess.WithRestore()
 	}
 
-	if _, err := mongodProcess.Start(ctx); err != nil {
+	mongod, err := startManagedMongodProcess(ctx, mongodProcess)
+	if err != nil {
 		return errors.Wrap(err, "unable to start mongod in special mode")
 	}
-	defer mongodProcess.Close()
+	defer mongod.Close()
 
-	mongodService, err := CreateMongodService(
-		ctx,
-		"wal-g restore",
-		mongodProcess.GetURI(),
-		10*time.Minute,
-	)
+	mongodService, err := awaitMongodService(ctx, mongod.Done(), mongod.Wait, func(connectCtx context.Context) (*MongodService, error) {
+		return CreateMongodService(connectCtx, "wal-g restore", mongodProcess.GetURI(), 10*time.Minute)
+	}, newMongodStallSampler(mongodProcess))
 	if err != nil {
 		return errors.Wrap(err, "unable to create mongod service")
 	}
@@ -197,7 +195,7 @@ func (restoreService *RestoreService) fixSystemData(
 		return err
 	}
 
-	return mongodProcess.Wait()
+	return mongod.Wait()
 }
 
 func (restoreService *RestoreService) recoverFromOplogAsStandalone(ctx context.Context,
@@ -209,22 +207,20 @@ func (restoreService *RestoreService) recoverFromOplogAsStandalone(ctx context.C
 		mongodProcess.WithRestore()
 	}
 
-	if _, err := mongodProcess.Start(ctx); err != nil {
+	mongod, err := startManagedMongodProcess(ctx, mongodProcess)
+	if err != nil {
 		return errors.Wrap(err, "unable to start mongod in special mode")
 	}
+	defer mongod.Close()
 
-	defer mongodProcess.Close()
 	recoverTimeout, err := conf.GetDurationSettingDefault(conf.OplogRecoverTimeout, ComputeMongoStartTimeout(sentinel.UncompressedSize))
 	if err != nil {
 		return err
 	}
 
-	mongodService, err := CreateMongodService(
-		ctx,
-		"wal-g restore",
-		mongodProcess.GetURI(),
-		recoverTimeout,
-	)
+	mongodService, err := awaitMongodService(ctx, mongod.Done(), mongod.Wait, func(connectCtx context.Context) (*MongodService, error) {
+		return CreateMongodService(connectCtx, "wal-g restore", mongodProcess.GetURI(), recoverTimeout)
+	}, newMongodStallSampler(mongodProcess))
 	if err != nil {
 		return errors.Wrap(err, "unable to create mongod service")
 	}
@@ -234,7 +230,7 @@ func (restoreService *RestoreService) recoverFromOplogAsStandalone(ctx context.C
 		return err
 	}
 
-	return mongodProcess.Wait()
+	return mongod.Wait()
 }
 
 func (restoreService *RestoreService) oplogReply(ctx context.Context,
