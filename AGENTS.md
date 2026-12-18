@@ -96,6 +96,14 @@ Removing a sentinel also does not protect a restore that has already read it.
 - Recursive filesystem listings can contain leading slashes. Normalize paths
   before applying protected-prefix filters, and test both forms through wrappers.
 
+- S3 objects may be protected from deletion by an active Object Lock retention
+  period. Without `delete garbage --skip-retained`, a deletion error stops
+  cleanup. With the flag, cleanup skips objects whose active retention is
+  confirmed, reports their total count, up to 10 object keys and the number not
+  shown, and continues deleting other objects. Any other error stops cleanup.
+  Skipped objects remain in S3 for a later cleanup run; no retry is scheduled
+  automatically. See `pkg/storages/s3/delete_retention_test.go`.
+
 ## Avoid listings in hot paths
 
 - Design around direct object access rather than directory enumeration (`ls`,
