@@ -1,7 +1,6 @@
 package greenplum
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -268,10 +267,8 @@ func (g *greenplumDeletionPlanner) prepareReclamation(ctx context.Context, id in
 	if err := planSegmentShared(ctx, sp, ao.StoragePath, ao.FilesMetadataName, ao.KeySuffix); err != nil {
 		return err
 	}
-	if !isGreenplumSegment(sp.Backups) {
-		if err := planSegmentShared(ctx, sp, pax.StoragePath, pax.FilesMetadataName, pax.KeySuffix); err != nil {
-			return err
-		}
+	if err := planSegmentShared(ctx, sp, pax.StoragePath, pax.FilesMetadataName, pax.KeySuffix); err != nil {
+		return err
 	}
 	if logs {
 		if err := postgres.PlanRecoveryWALs(ctx, sp); err != nil {
@@ -357,18 +354,6 @@ func extendSegmentProtection(ctx context.Context, root storage.Folder, cluster *
 	return nil
 }
 
-// One known Greenplum backup identifies the whole segment.
-func isGreenplumSegment(backups map[string]internal.DeletionBackup) bool {
-	for name := range backups {
-		data, _ := backups[name].Metadata.(postgres.DeletionBackupMetadata)
-		version := cmp.Or(data.Sentinel.PgVersion, data.Meta.PgVersion)
-		if version == 90400 || version == 120000 { // Greenplum 6 and 7
-			return true
-		}
-	}
-	return false
-}
-
 func planSegmentShared(ctx context.Context, p *internal.DeletionPlan, family, manifest, suffix string) error {
 	base := p.Root.GetSubFolder(utility.BaseBackupPath)
 	refs, err := internal.NewDeletionReferences()
@@ -410,6 +395,11 @@ func walkSharedManifest(ctx context.Context, base storage.Folder, key string,
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
+		}
+		// Older backups and non-PAX clusters may have no PAX manifest.
+		var missing storage.ObjectNotFoundError
+		if strings.HasSuffix(key, "/"+pax.FilesMetadataName) && errors.As(err, &missing) {
+			return nil, nil
 		}
 		return &internal.UnavailableDeletionMetadataError{Key: key, Err: err}, nil
 	}
