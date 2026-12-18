@@ -45,14 +45,11 @@ func (p *SegDeletionPlan) Execute(ctx context.Context) error {
 	return p.shared.Execute(ctx, p.confirmed)
 }
 
-// Segment backups loaded during preflight, keyed by storage and backup name.
-type segmentCatalog map[string]map[string]internal.DeletionBackup
-
 type SegDeleteBeforeHandler struct {
 	*postgres.DeleteHandler
-	contentID int
-	args      DeleteArgs
-	catalog   segmentCatalog
+	contentID  int
+	args       DeleteArgs
+	pgVersions map[string]PgVersion
 }
 
 type segmentDeleteSelection struct {
@@ -74,8 +71,8 @@ func newSegDeleteHandler(ctx context.Context, rootFolder storage.Folder, content
 	delType SegDeleteType, deletionSelection *segmentDeleteSelection) (SegDeleteHandler, error) {
 	segFolder := rootFolder.GetSubFolder(FormatSegmentStoragePrefix(contentID))
 
-	catalog := make(segmentCatalog)
-	permanentBackups, permanentWals, err := catalog.getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, deletionSelection)
+	pgVersions := make(map[string]PgVersion)
+	permanentBackups, permanentWals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, deletionSelection, pgVersions)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +88,7 @@ func newSegDeleteHandler(ctx context.Context, rootFolder storage.Folder, content
 			DeleteHandler: segDeleteHandler,
 			contentID:     contentID,
 			args:          args,
-			catalog:       catalog,
+			pgVersions:    pgVersions,
 		}, nil
 
 	case SegDeleteTarget:
@@ -99,7 +96,7 @@ func newSegDeleteHandler(ctx context.Context, rootFolder storage.Folder, content
 			DeleteHandler: segDeleteHandler,
 			contentID:     contentID,
 			args:          args,
-			catalog:       catalog,
+			pgVersions:    pgVersions,
 		}, nil
 
 	default:
@@ -119,7 +116,7 @@ func (h SegDeleteBeforeHandler) Prepare(ctx context.Context, segBackup SegBackup
 	for _, name := range multistorage.UsedStorages(h.Folder) {
 		selectedByStorage[name] = h.BackupNamesBefore(segTarget, name)
 	}
-	sharedPlan, err := h.catalog.prepareSharedCleanup(ctx, h.Folder, selectedByStorage)
+	sharedPlan, err := prepareSharedCleanup(ctx, h.Folder, selectedByStorage, h.pgVersions)
 	if err != nil {
 		if sharedPlan != nil {
 			sharedPlan.Close()
@@ -156,9 +153,9 @@ func (h SegDeleteBeforeHandler) Delete(ctx context.Context, segBackup SegBackup)
 
 type SegDeleteTargetHandler struct {
 	*postgres.DeleteHandler
-	contentID int
-	args      DeleteArgs
-	catalog   segmentCatalog
+	contentID  int
+	args       DeleteArgs
+	pgVersions map[string]PgVersion
 }
 
 func (h SegDeleteTargetHandler) Prepare(ctx context.Context, segBackup SegBackup) (*SegDeletionPlan, error) {
@@ -186,7 +183,7 @@ func (h SegDeleteTargetHandler) prepareTargets(ctx context.Context, names []stri
 	for _, backup := range backups.Backups {
 		selected[backup.GetStorage()] = append(selected[backup.GetStorage()], backup.GetBackupName())
 	}
-	shared, err := h.catalog.prepareSharedCleanup(ctx, h.Folder, selected)
+	shared, err := prepareSharedCleanup(ctx, h.Folder, selected, h.pgVersions)
 	if err != nil {
 		if shared != nil {
 			shared.Close()
@@ -218,8 +215,8 @@ func (h SegDeleteTargetHandler) Delete(ctx context.Context, segBackup SegBackup)
 	return p.Execute(ctx)
 }
 
-func (catalog segmentCatalog) prepareSharedCleanup(ctx context.Context, root storage.Folder,
-	selectedByStorage map[string][]string) (*internal.DeletionPlan, error) {
+func prepareSharedCleanup(ctx context.Context, root storage.Folder, selectedByStorage map[string][]string,
+	pgVersions map[string]PgVersion) (*internal.DeletionPlan, error) {
 	result := &internal.DeletionPlan{Root: root}
 	for destination, names := range selectedByStorage {
 		if len(names) == 0 {
@@ -239,12 +236,9 @@ func (catalog segmentCatalog) prepareSharedCleanup(ctx context.Context, root sto
 			return result, err
 		}
 		for _, b := range backups {
-			p.Backups[b.BackupName] = internal.DeletionBackup{
-				Name:     b.BackupName,
-				Metadata: catalog[destination][b.BackupName].Metadata,
-			}
+			p.Backups[b.BackupName] = internal.DeletionBackup{Name: b.BackupName}
 		}
-		err = planSegmentShared(ctx, p)
+		err = planSegmentShared(ctx, p, pgVersions)
 		result.Absorb(p)
 		if err != nil {
 			return result, err
@@ -259,13 +253,14 @@ func (catalog segmentCatalog) prepareSharedCleanup(ctx context.Context, root sto
 
 func GetPermanentBackupsAndWals(ctx context.Context, rootFolder storage.Folder, contentID int,
 ) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool) {
-	backups, wals, err := make(segmentCatalog).getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, nil)
+	backups, wals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, nil, nil)
 	tracelog.ErrorLogger.FatalOnError(err)
 	return backups, wals
 }
 
-func (catalog segmentCatalog) getPermanentBackupsAndWalsChecked(ctx context.Context, root storage.Folder, contentID int,
-	deletionSelection *segmentDeleteSelection) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool, error) {
+func getPermanentBackupsAndWalsChecked(ctx context.Context, root storage.Folder, contentID int,
+	deletionSelection *segmentDeleteSelection, pgVersions map[string]PgVersion,
+) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool, error) {
 	objects, err := internal.GetBackups(ctx, root.GetSubFolder(utility.BaseBackupPath))
 	var empty internal.NoBackupsFoundError
 	if err != nil && !errors.As(err, &empty) {
@@ -285,7 +280,9 @@ func (catalog segmentCatalog) getPermanentBackupsAndWalsChecked(ctx context.Cont
 		if err != nil {
 			return nil, nil, err
 		}
-		catalog[destination] = seg.backups
+		if pgVersions != nil {
+			collectPgVersions(pgVersions, seg.backups)
+		}
 		for name := range seg.backups {
 			if !seg.backups[name].Permanent {
 				continue

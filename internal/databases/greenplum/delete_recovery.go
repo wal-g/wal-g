@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -265,7 +266,9 @@ func (g *greenplumDeletionPlanner) prepareReclamation(ctx context.Context, id in
 			return nil
 		}
 	}
-	if err := planSegmentShared(ctx, sp); err != nil {
+	pgVersions := make(map[string]PgVersion)
+	collectPgVersions(pgVersions, sp.Backups)
+	if err := planSegmentShared(ctx, sp, pgVersions); err != nil {
 		return err
 	}
 	if logs {
@@ -352,38 +355,50 @@ func extendSegmentProtection(ctx context.Context, root storage.Folder, cluster *
 	return nil
 }
 
-// Greenplum 6 and 7 use PostgreSQL 9.4 and 12 respectively. Keep checking
-// PAX manifests for Cloudberry and backups with an unknown server version.
-func isGreenplumSegment(backup internal.DeletionBackup) bool {
-	data, _ := backup.Metadata.(postgres.DeletionBackupMetadata)
-	version := cmp.Or(data.Sentinel.PgVersion, data.Meta.PgVersion)
-	return version/100 == 904 || version/10000 == 12
+// PgVersion is the PostgreSQL server_version_num recorded in a segment backup.
+type PgVersion int
+
+// Greenplum 6 and 7 use PostgreSQL 9.4 and 12 respectively.
+func (v PgVersion) isGreenplum() bool {
+	return v/100 == 904 || v/10000 == 12
 }
 
-func planSegmentShared(ctx context.Context, p *internal.DeletionPlan) error {
-	if err := planSharedFamily(ctx, p, ao.StoragePath, ao.FilesMetadataName, ao.KeySuffix); err != nil {
+func collectPgVersions(versions map[string]PgVersion, backups map[string]internal.DeletionBackup) {
+	for name := range backups {
+		data, _ := backups[name].Metadata.(postgres.DeletionBackupMetadata)
+		version := PgVersion(cmp.Or(data.Sentinel.PgVersion, data.Meta.PgVersion))
+		if previous, ok := versions[name]; ok && previous != version {
+			version = 0 // Keep checking PAX if the version is ambiguous.
+		}
+		versions[name] = version
+	}
+}
+
+func planSegmentShared(ctx context.Context, p *internal.DeletionPlan, pgVersions map[string]PgVersion) error {
+	retained := p.Retained()
+	if err := planSharedFamily(ctx, p, retained, ao.StoragePath, ao.FilesMetadataName, ao.KeySuffix); err != nil {
 		return err
 	}
 	for name := range p.Backups {
-		if !isGreenplumSegment(p.Backups[name]) {
-			return planSharedFamily(ctx, p, pax.StoragePath, pax.FilesMetadataName, pax.KeySuffix)
+		if !pgVersions[name].isGreenplum() {
+			paxBackups := slices.DeleteFunc(retained, func(b internal.DeletionBackup) bool {
+				return pgVersions[b.Name].isGreenplum()
+			})
+			return planSharedFamily(ctx, p, paxBackups, pax.StoragePath, pax.FilesMetadataName, pax.KeySuffix)
 		}
 	}
 	return nil
 }
 
-func planSharedFamily(ctx context.Context, p *internal.DeletionPlan, family, manifest, suffix string) error {
+func planSharedFamily(ctx context.Context, p *internal.DeletionPlan, retained []internal.DeletionBackup,
+	family, manifest, suffix string) error {
 	base := p.Root.GetSubFolder(utility.BaseBackupPath)
 	refs, err := internal.NewDeletionReferences()
 	if err != nil {
 		return err
 	}
 	defer refs.Close()
-	retained := p.Retained()
 	for i := range retained {
-		if family == pax.StoragePath && isGreenplumSegment(retained[i]) {
-			continue
-		}
 		name := retained[i].Name
 		problem, err := walkSharedManifest(ctx, base, name+"/"+manifest, refs.Add)
 		if err != nil {
