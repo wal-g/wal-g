@@ -37,12 +37,21 @@ func ReassignSharedSizes(ctx context.Context, rootFolder storage.Folder, backupN
 // and uploads only its small cluster-level SharedSizeDTO objects. Segment files metadata remains
 // unchanged: its UploadedSharedSize describes the initial upload.
 func reassignSharedStorage(ctx context.Context, rootFolder storage.Folder, backupName string) error {
-	// AO shared storage
-	if err := uploadSharedSize(ctx, rootFolder, backupName, ao.GetFilesMetadataPath, readReassignedAOSize); err != nil {
+	backup, err := NewBackup(rootFolder, backupName)
+	if err != nil {
+		return err
+	}
+	sentinel, err := backup.GetSentinel(ctx)
+	if err != nil {
+		return err
+	}
+	if err := uploadSharedSize(ctx, rootFolder, backupName, sentinel.Segments, ao.GetFilesMetadataPath, readReassignedAOSize); err != nil {
 		return fmt.Errorf("failed to reassign the AO shared size: %w", err)
 	}
-	// PAX shared storage
-	if err := uploadSharedSize(ctx, rootFolder, backupName, pax.GetFilesMetadataPath, readReassignedPaxSize); err != nil {
+	if sentinel.GpFlavor == Greenplum {
+		return nil
+	}
+	if err := uploadSharedSize(ctx, rootFolder, backupName, sentinel.Segments, pax.GetFilesMetadataPath, readReassignedPaxSize); err != nil {
 		return fmt.Errorf("failed to reassign the PAX shared size: %w", err)
 	}
 	return nil

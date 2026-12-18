@@ -49,6 +49,7 @@ type SegDeleteBeforeHandler struct {
 	*postgres.DeleteHandler
 	contentID int
 	args      DeleteArgs
+	flavors   map[string]segmentFlavors
 }
 
 type segmentDeleteSelection struct {
@@ -70,7 +71,8 @@ func newSegDeleteHandler(ctx context.Context, rootFolder storage.Folder, content
 	delType SegDeleteType, deletionSelection *segmentDeleteSelection) (SegDeleteHandler, error) {
 	segFolder := rootFolder.GetSubFolder(FormatSegmentStoragePrefix(contentID))
 
-	permanentBackups, permanentWals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, deletionSelection)
+	flavors := make(map[string]segmentFlavors)
+	permanentBackups, permanentWals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, deletionSelection, flavors)
 	if err != nil {
 		return nil, err
 	}
@@ -86,6 +88,7 @@ func newSegDeleteHandler(ctx context.Context, rootFolder storage.Folder, content
 			DeleteHandler: segDeleteHandler,
 			contentID:     contentID,
 			args:          args,
+			flavors:       flavors,
 		}, nil
 
 	case SegDeleteTarget:
@@ -93,6 +96,7 @@ func newSegDeleteHandler(ctx context.Context, rootFolder storage.Folder, content
 			DeleteHandler: segDeleteHandler,
 			contentID:     contentID,
 			args:          args,
+			flavors:       flavors,
 		}, nil
 
 	default:
@@ -112,7 +116,7 @@ func (h SegDeleteBeforeHandler) Prepare(ctx context.Context, segBackup SegBackup
 	for _, name := range multistorage.UsedStorages(h.Folder) {
 		selectedByStorage[name] = h.BackupNamesBefore(segTarget, name)
 	}
-	sharedPlan, err := prepareSharedCleanup(ctx, h.Folder, selectedByStorage)
+	sharedPlan, err := prepareSharedCleanup(ctx, h.Folder, selectedByStorage, h.flavors)
 	if err != nil {
 		if sharedPlan != nil {
 			sharedPlan.Close()
@@ -151,6 +155,7 @@ type SegDeleteTargetHandler struct {
 	*postgres.DeleteHandler
 	contentID int
 	args      DeleteArgs
+	flavors   map[string]segmentFlavors
 }
 
 func (h SegDeleteTargetHandler) Prepare(ctx context.Context, segBackup SegBackup) (*SegDeletionPlan, error) {
@@ -178,7 +183,7 @@ func (h SegDeleteTargetHandler) prepareTargets(ctx context.Context, names []stri
 	for _, backup := range backups.Backups {
 		selected[backup.GetStorage()] = append(selected[backup.GetStorage()], backup.GetBackupName())
 	}
-	shared, err := prepareSharedCleanup(ctx, h.Folder, selected)
+	shared, err := prepareSharedCleanup(ctx, h.Folder, selected, h.flavors)
 	if err != nil {
 		if shared != nil {
 			shared.Close()
@@ -210,7 +215,8 @@ func (h SegDeleteTargetHandler) Delete(ctx context.Context, segBackup SegBackup)
 	return p.Execute(ctx)
 }
 
-func prepareSharedCleanup(ctx context.Context, root storage.Folder, selectedByStorage map[string][]string) (*internal.DeletionPlan, error) {
+func prepareSharedCleanup(ctx context.Context, root storage.Folder, selectedByStorage map[string][]string,
+	flavors map[string]segmentFlavors) (*internal.DeletionPlan, error) {
 	result := &internal.DeletionPlan{Root: root}
 	for destination, names := range selectedByStorage {
 		if len(names) == 0 {
@@ -232,10 +238,7 @@ func prepareSharedCleanup(ctx context.Context, root storage.Folder, selectedBySt
 		for _, b := range backups {
 			p.Backups[b.BackupName] = internal.DeletionBackup{Name: b.BackupName}
 		}
-		err = planSegmentShared(ctx, p, ao.StoragePath, ao.FilesMetadataName, ao.KeySuffix)
-		if err == nil {
-			err = planSegmentShared(ctx, p, pax.StoragePath, pax.FilesMetadataName, pax.KeySuffix)
-		}
+		err = planSegmentShared(ctx, p, flavors[destination])
 		result.Absorb(p)
 		if err != nil {
 			return result, err
@@ -250,13 +253,14 @@ func prepareSharedCleanup(ctx context.Context, root storage.Folder, selectedBySt
 
 func GetPermanentBackupsAndWals(ctx context.Context, rootFolder storage.Folder, contentID int,
 ) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool) {
-	backups, wals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, nil)
+	backups, wals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, nil, make(map[string]segmentFlavors))
 	tracelog.ErrorLogger.FatalOnError(err)
 	return backups, wals
 }
 
 func getPermanentBackupsAndWalsChecked(ctx context.Context, root storage.Folder, contentID int,
-	deletionSelection *segmentDeleteSelection) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool, error) {
+	deletionSelection *segmentDeleteSelection, flavors map[string]segmentFlavors,
+) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool, error) {
 	objects, err := internal.GetBackups(ctx, root.GetSubFolder(utility.BaseBackupPath))
 	var empty internal.NoBackupsFoundError
 	if err != nil && !errors.As(err, &empty) {
@@ -276,12 +280,13 @@ func getPermanentBackupsAndWalsChecked(ctx context.Context, root storage.Folder,
 		if err != nil {
 			return nil, nil, err
 		}
+		flavors[destination] = associated
 		for name := range seg.backups {
 			if !seg.backups[name].Permanent {
 				continue
 			}
 			data := seg.backups[name].Metadata.(postgres.DeletionBackupMetadata)
-			if !associated[name] || !data.LogsKnown {
+			if _, ok := associated[name]; !ok || !data.LogsKnown {
 				return nil, nil, fmt.Errorf("unknown restore point for permanent segment backup %s", name)
 			}
 			timeline, err := postgres.ParseTimelineFromBackupName(name)
@@ -320,8 +325,8 @@ func loadProtectedSegment(ctx context.Context, selected storage.Folder, contentI
 
 //nolint:gocyclo // Keep the missing and retained backup cases together when resolving a segment.
 func associateProtectedSegment(ctx context.Context, selected storage.Folder, destination string, contentID int,
-	objects []internal.BackupTime, seg *deletionSegment, deletionSelection *segmentDeleteSelection) (map[string]bool, error) {
-	associated := map[string]bool{}
+	objects []internal.BackupTime, seg *deletionSegment, deletionSelection *segmentDeleteSelection) (segmentFlavors, error) {
+	associated := segmentFlavors{}
 	for _, item := range objects {
 		if item.StorageName != destination {
 			continue
@@ -361,7 +366,7 @@ func associateProtectedSegment(ctx context.Context, selected storage.Folder, des
 			if err := extendSegmentProtection(ctx, selected, &cluster, meta, name, seg); err != nil {
 				return nil, err
 			}
-			associated[name] = true
+			associated.record(name, cluster.GpFlavor)
 		}
 	}
 	return associated, nil

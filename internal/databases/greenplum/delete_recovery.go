@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -35,7 +36,19 @@ func loadDeletionBackup(ctx context.Context, root storage.Folder, name string) (
 	return b, nil
 }
 
+// A segment backup may be referenced by several cluster sentinels. Only
+// skip PAX when all of them explicitly identify the backup as Greenplum.
+type segmentFlavors map[string]Flavor
+
+func (f segmentFlavors) record(name string, flavor Flavor) {
+	if previous, ok := f[name]; ok && previous != flavor {
+		flavor = ""
+	}
+	f[name] = flavor
+}
+
 type deletionSegment struct {
+	flavors  segmentFlavors
 	root     storage.Folder
 	backups  map[string]internal.DeletionBackup
 	targets  map[string]bool
@@ -104,7 +117,8 @@ func (g *greenplumDeletionPlanner) loadSegment(ctx context.Context, id int) (*de
 		return segment, nil
 	}
 	seg := &deletionSegment{root: g.plan.Root.GetSubFolder(FormatSegmentStoragePrefix(id)),
-		backups: map[string]internal.DeletionBackup{}, targets: map[string]bool{}, retained: map[string]bool{}}
+		backups: map[string]internal.DeletionBackup{}, targets: map[string]bool{}, retained: map[string]bool{},
+		flavors: segmentFlavors{}}
 	objects, _, err := seg.root.GetSubFolder(utility.BaseBackupPath).ListFolder(ctx)
 	if err != nil {
 		return nil, err
@@ -169,6 +183,7 @@ func (g *greenplumDeletionPlanner) resolveSegment(ctx context.Context, name stri
 		}
 		seg.backups[segName] = b
 	}
+	seg.flavors.record(segName, s.GpFlavor)
 	if g.plan.Selected[name] {
 		seg.targets[segName] = true
 		return nil
@@ -264,10 +279,7 @@ func (g *greenplumDeletionPlanner) prepareReclamation(ctx context.Context, id in
 			return nil
 		}
 	}
-	if err := planSegmentShared(ctx, sp, ao.StoragePath, ao.FilesMetadataName, ao.KeySuffix); err != nil {
-		return err
-	}
-	if err := planSegmentShared(ctx, sp, pax.StoragePath, pax.FilesMetadataName, pax.KeySuffix); err != nil {
+	if err := planSegmentShared(ctx, sp, g.segments[id].flavors); err != nil {
 		return err
 	}
 	if logs {
@@ -354,14 +366,32 @@ func extendSegmentProtection(ctx context.Context, root storage.Folder, cluster *
 	return nil
 }
 
-func planSegmentShared(ctx context.Context, p *internal.DeletionPlan, family, manifest, suffix string) error {
+func planSegmentShared(ctx context.Context, p *internal.DeletionPlan, flavors segmentFlavors) error {
+	retained := p.Retained()
+	if err := planSharedFamily(ctx, p, retained, ao.StoragePath, ao.FilesMetadataName, ao.KeySuffix); err != nil {
+		return err
+	}
+	// Include deletion targets here so removing the last Cloudberry backup
+	// still reclaims its unreferenced PAX files.
+	for name := range p.Backups {
+		if flavors[name] != Greenplum {
+			paxBackups := slices.DeleteFunc(retained, func(b internal.DeletionBackup) bool {
+				return flavors[b.Name] == Greenplum
+			})
+			return planSharedFamily(ctx, p, paxBackups, pax.StoragePath, pax.FilesMetadataName, pax.KeySuffix)
+		}
+	}
+	return nil
+}
+
+func planSharedFamily(ctx context.Context, p *internal.DeletionPlan, retained []internal.DeletionBackup,
+	family, manifest, suffix string) error {
 	base := p.Root.GetSubFolder(utility.BaseBackupPath)
 	refs, err := internal.NewDeletionReferences()
 	if err != nil {
 		return err
 	}
 	defer refs.Close()
-	retained := p.Retained()
 	for i := range retained {
 		name := retained[i].Name
 		problem, err := walkSharedManifest(ctx, base, name+"/"+manifest, refs.Add)
