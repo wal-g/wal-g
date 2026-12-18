@@ -41,6 +41,10 @@ func (lf *LimitedFolder) PutObject(ctx context.Context, name string, content io.
 	return lf.Folder.PutObject(ctx, name, limitedReader)
 }
 
+func (lf *LimitedFolder) ExtendRetention(ctx context.Context, key string) error {
+	return storage.ExtendRetention(ctx, lf.Folder, key)
+}
+
 func (lf *LimitedFolder) SupportsCreateObject() bool {
 	return storage.SupportsCreateObject(lf.Folder)
 }
