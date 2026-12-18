@@ -396,6 +396,11 @@ func walkSharedManifest(ctx context.Context, base storage.Folder, key string,
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
+		// Older backups and non-PAX clusters may have no PAX manifest.
+		var missing storage.ObjectNotFoundError
+		if strings.HasSuffix(key, "/"+pax.FilesMetadataName) && errors.As(err, &missing) {
+			return nil, nil
+		}
 		return &internal.UnavailableDeletionMetadataError{Key: key, Err: err}, nil
 	}
 	var visitorErr error
