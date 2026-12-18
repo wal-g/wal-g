@@ -41,18 +41,10 @@ type segmentSharedSizeReader func(
 // too: a permanent backup occupies the shared storage like any other, and leaving it out would
 // break the property that the sizes of all backups add up to the size of the storage.
 func UploadSharedSizes(ctx context.Context, rootFolder storage.Folder, backupName string) error {
-	segments, ok, err := segmentsOfBackup(ctx, rootFolder, backupName)
-	if err != nil {
-		return fmt.Errorf("failed to get backup segments: %w", err)
-	}
-	if !ok {
-		return fmt.Errorf("can not read the sentinel of backup %s", backupName)
-	}
-
-	if err := uploadSharedSize(ctx, rootFolder, backupName, segments, ao.GetFilesMetadataPath, readUploadedAOSize); err != nil {
+	if err := uploadSharedSize(ctx, rootFolder, backupName, ao.GetFilesMetadataPath, readUploadedAOSize); err != nil {
 		return fmt.Errorf("failed to upload the AO/AOCS shared size: %w", err)
 	}
-	if err := uploadSharedSize(ctx, rootFolder, backupName, segments, pax.GetFilesMetadataPath, readUploadedPaxSize); err != nil {
+	if err := uploadSharedSize(ctx, rootFolder, backupName, pax.GetFilesMetadataPath, readUploadedPaxSize); err != nil {
 		return fmt.Errorf("failed to upload the PAX shared size: %w", err)
 	}
 	return nil
@@ -62,10 +54,17 @@ func uploadSharedSize(
 	ctx context.Context,
 	rootFolder storage.Folder,
 	backupName string,
-	segments []SegmentMetadata,
 	metadataPath func(backupName string) string,
 	readSegmentSize segmentSharedSizeReader,
 ) error {
+	segments, ok, err := segmentsOfBackup(ctx, rootFolder, backupName)
+	if err != nil {
+		return fmt.Errorf("failed to get backup segments: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("can not read the sentinel of backup %s", backupName)
+	}
+
 	baseBackupsFolder := rootFolder.GetSubFolder(utility.BaseBackupPath)
 	sum, ok := sumOverSegments(ctx, rootFolder, segments, readSegmentSize)
 	if !ok {
