@@ -41,8 +41,10 @@ const (
 	SignatureMagicNumber byte = 0x55
 	invalidLsn           LSN  = 0
 	validFlags                = 7
-	layoutVersion             = 5 // We know WAL-G is compatibe with any page version that has LSN, including 64-bit xid patch version
 	headerSize                = 24
+
+	layoutVersion          = 5  // Includes PostgreSQL with the 64-bit XID patch.
+	greenplumLayoutVersion = 14 // Greenplum and Cloudberry use the same page LSN fields.
 
 	DefaultTablespace    = "base"
 	GlobalTablespace     = "global"

@@ -34,10 +34,11 @@ type GpTarBallComposerMaker struct {
 	TarFileSets      internal.TarFileSets
 	uploader         internal.Uploader
 	backupName       string
+	aoDelta          bool
 }
 
 func NewGpTarBallComposerMaker(relStorageMap ao.RelFileStorageMap, paxRelStorageMap pax.RelFileStorageMap,
-	uploader internal.Uploader, backupName string,
+	uploader internal.Uploader, backupName string, aoDelta bool,
 ) (*GpTarBallComposerMaker, error) {
 	return &GpTarBallComposerMaker{
 		relStorageMap:    relStorageMap,
@@ -46,6 +47,7 @@ func NewGpTarBallComposerMaker(relStorageMap ao.RelFileStorageMap, paxRelStorage
 		TarFileSets:      internal.NewRegularTarFileSets(),
 		uploader:         uploader,
 		backupName:       backupName,
+		aoDelta:          aoDelta,
 	}, nil
 }
 
@@ -59,6 +61,22 @@ func (maker *GpTarBallComposerMaker) Make(ctx context.Context, bundle *postgres.
 		return nil, err
 	}
 
+	var tarAOBaseMTimes map[string]time.Time
+	if !maker.aoDelta {
+		tarAOBaseMTimes = make(map[string]time.Time)
+		for name, file := range bundle.IncrementFromFiles {
+			isAO, _, _ := maker.relStorageMap.Lookup(name)
+			if !isAO {
+				continue
+			}
+			// Defer AO skips until the composer knows the current file size.
+			// Only a file backed by the parent tar can be skipped in the child tar.
+			if _, shared := baseFiles[name]; !shared {
+				tarAOBaseMTimes[name] = file.MTime
+			}
+			delete(bundle.IncrementFromFiles, name)
+		}
+	}
 	filePacker := postgres.NewTarBallFilePacker(bundle.DeltaMap, bundle.IncrementFromLsn, maker.bundleFiles, filePackerOptions)
 	aoDedupAgeLimit, err := conf.GetDurationSetting(conf.GPAoDeduplicationAgeLimit)
 	if err != nil {
@@ -67,8 +85,9 @@ func (maker *GpTarBallComposerMaker) Make(ctx context.Context, bundle *postgres.
 
 	now := time.Now().UnixNano()
 	newAoSegFilesID := strconv.FormatInt(now, 10)
+	incrementAO := maker.aoDelta && bundle.IncrementFromName != ""
 	aoStorageUploader := ao.NewStorageUploader(
-		maker.uploader, baseFiles, bundle.Crypter, maker.bundleFiles, bundle.IncrementFromName != "", aoDedupAgeLimit, newAoSegFilesID)
+		maker.uploader, baseFiles, bundle.Crypter, maker.bundleFiles, incrementAO, aoDedupAgeLimit, newAoSegFilesID)
 
 	basePaxFiles, err := maker.loadBasePaxFiles(ctx, bundle.IncrementFromName)
 	if err != nil {
@@ -91,6 +110,7 @@ func (maker *GpTarBallComposerMaker) Make(ctx context.Context, bundle *postgres.
 		maker.bundleFiles,
 		filePacker,
 		aoStorageUploader,
+		tarAOBaseMTimes,
 		paxStorageUploader,
 		maker.TarFileSets,
 		maker.uploader,
@@ -208,6 +228,7 @@ type GpTarBallComposer struct {
 	relStorageMap        ao.RelFileStorageMap
 	aoStorageUploader    *ao.StorageUploader
 	aoSegSizeThreshold   int64
+	tarAOBaseMTimes      map[string]time.Time
 	paxRelStorageMap     pax.RelFileStorageMap
 	paxStorageUploader   *pax.StorageUploader
 	paxFileSizeThreshold int64
@@ -218,7 +239,7 @@ func NewGpTarBallComposer(
 	tarBallQueue *internal.TarBallQueue, crypter crypto.Crypter, relStorageMap ao.RelFileStorageMap,
 	paxRelStorageMap pax.RelFileStorageMap,
 	bundleFiles internal.BundleFiles, packer *postgres.TarBallFilePackerImpl, aoStorageUploader *ao.StorageUploader,
-	paxStorageUploader *pax.StorageUploader,
+	tarAOBaseMTimes map[string]time.Time, paxStorageUploader *pax.StorageUploader,
 	tarFileSets internal.TarFileSets, uploader internal.Uploader, backupName string,
 ) (*GpTarBallComposer, error) {
 	errorGroup, egCtx := errgroup.WithContext(ctx)
@@ -231,6 +252,7 @@ func NewGpTarBallComposer(
 		relStorageMap:        relStorageMap,
 		files:                bundleFiles,
 		aoStorageUploader:    aoStorageUploader,
+		tarAOBaseMTimes:      tarAOBaseMTimes,
 		aoSegSizeThreshold:   viper.GetInt64(conf.GPAoSegSizeThreshold),
 		paxRelStorageMap:     paxRelStorageMap,
 		paxStorageUploader:   paxStorageUploader,
@@ -362,28 +384,32 @@ func (c *GpTarBallComposer) addFile(cfi *internal.ComposeFileInfo) error {
 
 	// WAL-G uploads AO/AOCS relfiles to a different location
 	isAo, meta, location := c.relStorageMap.Lookup(cfi.Path)
-	if isAo && cfi.FileInfo.Size() >= c.aoSegSizeThreshold {
-		tracelog.DebugLogger.Printf("%s is an AO/AOCS file, will process it through an AO storage manager",
-			cfi.Path)
-		return c.aoStorageUploader.AddFile(c.ctx, cfi, meta, location)
+	if isAo {
+		if cfi.FileInfo.Size() >= c.aoSegSizeThreshold {
+			tracelog.DebugLogger.Printf("%s is an AO/AOCS file, will process it through an AO storage manager", cfi.Path)
+			return c.aoStorageUploader.AddFile(c.ctx, cfi, meta, location)
+		}
+
+		if baseMTime, ok := c.tarAOBaseMTimes[cfi.Header.Name]; ok && mtime.Equal(baseMTime) {
+			c.SkipFile(cfi.Header, cfi.FileInfo)
+			return nil
+		}
+
+		tracelog.DebugLogger.Printf("%s is an AO/AOCS file, however it will be archived through a regular tar file packer", cfi.Path)
 	}
 
 	// PAX files (Cloudberry) go to a separate storage prefix as well, with file-level dedup.
 	isPax, paxMeta, paxKey := c.paxRelStorageMap.Lookup(cfi.Path)
-	if isPax && cfi.FileInfo.Size() >= c.paxFileSizeThreshold {
-		tracelog.DebugLogger.Printf("%s is a PAX file, will process it through the PAX storage manager",
-			cfi.Path)
-		// this PAX file visible in catalog => it was durably saved to disk. No partial file reads.
-		return c.paxStorageUploader.AddFile(c.ctx, cfi, paxMeta, paxKey)
+	if isPax {
+		if cfi.FileInfo.Size() >= c.paxFileSizeThreshold {
+			tracelog.DebugLogger.Printf("%s is a PAX file, will process it through the PAX storage manager", cfi.Path)
+			// this PAX file visible in catalog => it was durably saved to disk. No partial file reads.
+			return c.paxStorageUploader.AddFile(c.ctx, cfi, paxMeta, paxKey)
+		}
+
+		tracelog.DebugLogger.Printf("%s is a PAX file, however it will be archived through a regular tar file packer", cfi.Path)
 	}
 
-	if isAo || isPax {
-		tracelog.DebugLogger.Printf("%s is an AO/AOCS/PAX file, however it will be archived through a regular tar file packer",
-			cfi.Path)
-	} else {
-		tracelog.DebugLogger.Printf("%s is not an AO/AOCS/PAX file, will process it through a regular tar file packer",
-			cfi.Path)
-	}
 	tarBall, err := c.tarBallQueue.Deque(c.ctx)
 	if err != nil {
 		return err

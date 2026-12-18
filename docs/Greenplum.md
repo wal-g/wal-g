@@ -10,7 +10,7 @@ WAL-G works with Greenplum 6.19+ and Cloudberry 2.0+.
 
 Configuration
 -------------
-WAL-G for Greenplum understands the basic configuration options that are [supported by the WAL-G for Postgres](PostgreSQL.md#Configuration), except the advanced features such as delta backups, remote backups, catchup backup, etc.
+WAL-G for Greenplum understands the basic configuration options that are [supported by the WAL-G for Postgres](PostgreSQL.md#Configuration), except the advanced features such as remote backups and catchup backups.
 
 To configure the backups, the user needs to do two things on each segment host:
 
@@ -86,6 +86,35 @@ Delta-backup is the difference between previously taken backup and present state
 Restoration process will automatically fetch all necessary deltas and base backup and compose valid restored backup (you still need WALs after start of last backup to restore consistent cluster).
 
 Delta computation is based on ModTime of file system and LSN number of pages in datafiles for heap relations and on ModCount + EOF combination for AO/AOCS relations.
+
+* `WALG_GP_AO_DELTA` (default: `true`)
+
+Set this option to `false` on the coordinator to disable AO and AOCS increments on every segment.
+Changed AO files are stored in full.
+Below `WALG_GP_AOSEG_SIZE_THRESHOLD`, WAL-G skips a file if it was backed up in tar and its modification time matches the parent backup.
+Otherwise WAL-G writes the entire file to tar.
+Unchanged complete objects in shared AO storage remain eligible for deduplication.
+Heap relations follow the usual delta backup rules.
+
+##### Create a backup with heap-only deltas
+
+Run the following command on the coordinator to enable heap deltas and disable AO/AOCS deltas.
+
+```bash
+WALG_DELTA_MAX_STEPS=1 \
+WALG_GP_AO_DELTA=false \
+wal-g backup-push --config=/path/to/config.yaml
+```
+
+With the default base selection, the first run against an empty repository automatically creates a full backup.
+With `WALG_DELTA_MAX_STEPS=1`, the second run creates a heap-only delta, the third creates a full backup, and the pattern repeats.
+If the latest backup is already an eligible full backup, the command creates a heap-only delta immediately.
+
+Use `--full` to force a new full backup and start a new chain.
+
+```bash
+wal-g backup-push --full --config=/path/to/config.yaml
+```
 
 ##### Create delta from specific backup
 When creating delta backup (`WALG_DELTA_MAX_STEPS` > 0), WAL-G uses the latest backup as the base by default. This behaviour can be changed via following flags:

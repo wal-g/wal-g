@@ -199,6 +199,7 @@ const (
 	GPSegmentsUpdInterval        = "WALG_GP_SEG_UPD_INTERVAL"
 	GPSegmentStatesDir           = "WALG_GP_SEG_STATES_DIR"
 	GPDeleteConcurrency          = "WALG_GP_DELETE_CONCURRENCY"
+	GPAoDelta                    = "WALG_GP_AO_DELTA"
 	GPAoSegSizeThreshold         = "WALG_GP_AOSEG_SIZE_THRESHOLD"
 	GPAoDeduplicationAgeLimit    = "WALG_GP_AOSEG_DEDUPLICATION_AGE_LIMIT"
 	GPPaxFileSizeThreshold       = "WALG_GP_PAXFILE_SIZE_THRESHOLD"
@@ -369,6 +370,7 @@ var (
 		GPSegmentsPollRetries:        "5",
 		GPSegmentStatesDir:           "/tmp",
 		GPDeleteConcurrency:          "1",
+		GPAoDelta:                    "true",
 		GPAoSegSizeThreshold:         "1048576", // (1 << 20)
 		GPAoDeduplicationAgeLimit:    "720h",    // 30 days
 		GPPaxFileSizeThreshold:       "1048576", // (1 << 20)
@@ -665,6 +667,7 @@ var (
 		GPSegmentsUpdInterval:                true,
 		GPSegmentStatesDir:                   true,
 		GPDeleteConcurrency:                  true,
+		GPAoDelta:                            true,
 		GPAoSegSizeThreshold:                 true,
 		GPAoDeduplicationAgeLimit:            true,
 		GPPaxFileSizeThreshold:               true,

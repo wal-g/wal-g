@@ -1,0 +1,6 @@
+{
+  "WALE_S3_PREFIX": "s3://gp-heap-only-delta-bucket",
+  "WALG_DELTA_MAX_STEPS": "5",
+  "WALG_GP_SEG_POLL_INTERVAL": "1s",
+  "WALG_GP_AOSEG_SIZE_THRESHOLD": "1024"
+}
