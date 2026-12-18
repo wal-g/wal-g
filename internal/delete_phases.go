@@ -2,10 +2,8 @@ package internal
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
-	"github.com/wal-g/wal-g/internal/multistorage"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
 	"github.com/wal-g/wal-g/utility"
 )
@@ -23,30 +21,13 @@ func deleteObjectsPhased(ctx context.Context, folder storage.Folder, objects []s
 			payload = append(payload, obj)
 		}
 	}
+	// A read replica can still return a sentinel after a successful delete.
+	// Use the result of each delete batch to decide whether to proceed.
 	for _, batch := range [][]storage.Object{sentinels, markers} {
 		if len(batch) > 0 {
 			if err := folder.DeleteObjects(ctx, batch); err != nil {
 				return err
 			}
-		}
-	}
-	seen := map[string]bool{}
-	for _, obj := range append(sentinels, markers...) {
-		identity := multistorage.GetStorage(obj) + "/" + obj.GetName()
-		if seen[identity] {
-			continue
-		}
-		seen[identity] = true
-		selected, err := multistorage.UseSpecificStorage(ctx, multistorage.GetStorage(obj), folder)
-		if err != nil {
-			return err
-		}
-		exists, err := selected.Exists(ctx, obj.GetName())
-		if err != nil {
-			return err
-		}
-		if exists {
-			return fmt.Errorf("sentinel deletion unconfirmed: %s", identity)
 		}
 	}
 	for len(payload) > 0 {
