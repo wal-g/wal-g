@@ -47,9 +47,9 @@ func (p *SegDeletionPlan) Execute(ctx context.Context) error {
 
 type SegDeleteBeforeHandler struct {
 	*postgres.DeleteHandler
-	contentID  int
-	args       DeleteArgs
-	pgVersions map[string]PgVersion
+	contentID   int
+	args        DeleteArgs
+	isGreenplum bool
 }
 
 type segmentDeleteSelection struct {
@@ -71,8 +71,7 @@ func newSegDeleteHandler(ctx context.Context, rootFolder storage.Folder, content
 	delType SegDeleteType, deletionSelection *segmentDeleteSelection) (SegDeleteHandler, error) {
 	segFolder := rootFolder.GetSubFolder(FormatSegmentStoragePrefix(contentID))
 
-	pgVersions := make(map[string]PgVersion)
-	permanentBackups, permanentWals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, deletionSelection, pgVersions)
+	permanentBackups, permanentWals, isGreenplum, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, deletionSelection)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +87,7 @@ func newSegDeleteHandler(ctx context.Context, rootFolder storage.Folder, content
 			DeleteHandler: segDeleteHandler,
 			contentID:     contentID,
 			args:          args,
-			pgVersions:    pgVersions,
+			isGreenplum:   isGreenplum,
 		}, nil
 
 	case SegDeleteTarget:
@@ -96,7 +95,7 @@ func newSegDeleteHandler(ctx context.Context, rootFolder storage.Folder, content
 			DeleteHandler: segDeleteHandler,
 			contentID:     contentID,
 			args:          args,
-			pgVersions:    pgVersions,
+			isGreenplum:   isGreenplum,
 		}, nil
 
 	default:
@@ -116,7 +115,7 @@ func (h SegDeleteBeforeHandler) Prepare(ctx context.Context, segBackup SegBackup
 	for _, name := range multistorage.UsedStorages(h.Folder) {
 		selectedByStorage[name] = h.BackupNamesBefore(segTarget, name)
 	}
-	sharedPlan, err := prepareSharedCleanup(ctx, h.Folder, selectedByStorage, h.pgVersions)
+	sharedPlan, err := prepareSharedCleanup(ctx, h.Folder, selectedByStorage, h.isGreenplum)
 	if err != nil {
 		if sharedPlan != nil {
 			sharedPlan.Close()
@@ -153,9 +152,9 @@ func (h SegDeleteBeforeHandler) Delete(ctx context.Context, segBackup SegBackup)
 
 type SegDeleteTargetHandler struct {
 	*postgres.DeleteHandler
-	contentID  int
-	args       DeleteArgs
-	pgVersions map[string]PgVersion
+	contentID   int
+	args        DeleteArgs
+	isGreenplum bool
 }
 
 func (h SegDeleteTargetHandler) Prepare(ctx context.Context, segBackup SegBackup) (*SegDeletionPlan, error) {
@@ -183,7 +182,7 @@ func (h SegDeleteTargetHandler) prepareTargets(ctx context.Context, names []stri
 	for _, backup := range backups.Backups {
 		selected[backup.GetStorage()] = append(selected[backup.GetStorage()], backup.GetBackupName())
 	}
-	shared, err := prepareSharedCleanup(ctx, h.Folder, selected, h.pgVersions)
+	shared, err := prepareSharedCleanup(ctx, h.Folder, selected, h.isGreenplum)
 	if err != nil {
 		if shared != nil {
 			shared.Close()
@@ -216,7 +215,7 @@ func (h SegDeleteTargetHandler) Delete(ctx context.Context, segBackup SegBackup)
 }
 
 func prepareSharedCleanup(ctx context.Context, root storage.Folder, selectedByStorage map[string][]string,
-	pgVersions map[string]PgVersion) (*internal.DeletionPlan, error) {
+	isGreenplum bool) (*internal.DeletionPlan, error) {
 	result := &internal.DeletionPlan{Root: root}
 	for destination, names := range selectedByStorage {
 		if len(names) == 0 {
@@ -238,7 +237,10 @@ func prepareSharedCleanup(ctx context.Context, root storage.Folder, selectedBySt
 		for _, b := range backups {
 			p.Backups[b.BackupName] = internal.DeletionBackup{Name: b.BackupName}
 		}
-		err = planSegmentShared(ctx, p, pgVersions)
+		err = planSegmentShared(ctx, p, ao.StoragePath, ao.FilesMetadataName, ao.KeySuffix)
+		if err == nil && !isGreenplum {
+			err = planSegmentShared(ctx, p, pax.StoragePath, pax.FilesMetadataName, pax.KeySuffix)
+		}
 		result.Absorb(p)
 		if err != nil {
 			return result, err
@@ -253,47 +255,46 @@ func prepareSharedCleanup(ctx context.Context, root storage.Folder, selectedBySt
 
 func GetPermanentBackupsAndWals(ctx context.Context, rootFolder storage.Folder, contentID int,
 ) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool) {
-	backups, wals, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, nil, nil)
+	backups, wals, _, err := getPermanentBackupsAndWalsChecked(ctx, rootFolder, contentID, nil)
 	tracelog.ErrorLogger.FatalOnError(err)
 	return backups, wals
 }
 
 func getPermanentBackupsAndWalsChecked(ctx context.Context, root storage.Folder, contentID int,
-	deletionSelection *segmentDeleteSelection, pgVersions map[string]PgVersion,
-) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool, error) {
+	deletionSelection *segmentDeleteSelection,
+) (map[postgres.PermanentObject]bool, map[postgres.PermanentObject]bool, bool, error) {
 	objects, err := internal.GetBackups(ctx, root.GetSubFolder(utility.BaseBackupPath))
 	var empty internal.NoBackupsFoundError
 	if err != nil && !errors.As(err, &empty) {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	protected, wals := map[postgres.PermanentObject]bool{}, map[postgres.PermanentObject]bool{}
+	var isGreenplum bool
 	for _, destination := range multistorage.UsedStorages(root) {
 		selected, err := multistorage.UseSpecificStorage(ctx, destination, root)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		seg, err := loadProtectedSegment(ctx, selected, contentID)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		associated, err := associateProtectedSegment(ctx, selected, destination, contentID, objects, seg, deletionSelection)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
-		if pgVersions != nil {
-			collectPgVersions(pgVersions, seg.backups)
-		}
+		isGreenplum = isGreenplum || isGreenplumSegment(seg.backups)
 		for name := range seg.backups {
 			if !seg.backups[name].Permanent {
 				continue
 			}
 			data := seg.backups[name].Metadata.(postgres.DeletionBackupMetadata)
 			if !associated[name] || !data.LogsKnown {
-				return nil, nil, fmt.Errorf("unknown restore point for permanent segment backup %s", name)
+				return nil, nil, false, fmt.Errorf("unknown restore point for permanent segment backup %s", name)
 			}
 			timeline, err := postgres.ParseTimelineFromBackupName(name)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, false, err
 			}
 			first, last := postgres.NewWalSegmentNo(data.Meta.StartLsn-1), postgres.NewWalSegmentNo(data.Meta.FinishLsn-1)
 			for segment := first; segment <= last; segment++ {
@@ -302,7 +303,7 @@ func getPermanentBackupsAndWalsChecked(ctx context.Context, root storage.Folder,
 			protected[postgres.PermanentObject{Name: name, StorageName: destination}] = true
 		}
 	}
-	return protected, wals, nil
+	return protected, wals, isGreenplum, nil
 }
 
 func loadProtectedSegment(ctx context.Context, selected storage.Folder, contentID int) (*deletionSegment, error) {
