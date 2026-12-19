@@ -148,6 +148,47 @@ func TestCheckAllowedSettingsAcceptsCopyConcurrency(t *testing.T) {
 	assert.NotContains(t, string(logOutput), config.CopyStatConcurrency+" is unknown")
 }
 
+func TestInitConfigDoesNotPublishPgBackRestStanzaByDefault(t *testing.T) {
+	configFile := filepath.Join(t.TempDir(), "config.json")
+	assert.NoError(t, os.WriteFile(configFile, []byte(`{"PGHOST": "localhost"}`), 0o600))
+
+	oldCfgFile := config.CfgFile
+	oldDefaults := config.DefaultConfigValues
+	oldAllowedSettings := config.AllowedSettings
+	oldStanza, hadStanza := os.LookupEnv(config.PgBackRestStanza)
+	oldPGHost, hadPGHost := os.LookupEnv(config.PgHostSetting)
+	t.Cleanup(func() {
+		config.CfgFile = oldCfgFile
+		config.DefaultConfigValues = oldDefaults
+		config.AllowedSettings = oldAllowedSettings
+		viper.Reset()
+		if hadStanza {
+			_ = os.Setenv(config.PgBackRestStanza, oldStanza)
+		} else {
+			_ = os.Unsetenv(config.PgBackRestStanza)
+		}
+		if hadPGHost {
+			_ = os.Setenv(config.PgHostSetting, oldPGHost)
+		} else {
+			_ = os.Unsetenv(config.PgHostSetting)
+		}
+	})
+
+	_ = os.Unsetenv(config.PgBackRestStanza)
+	_ = os.Unsetenv(config.PgHostSetting)
+	viper.Reset()
+	config.CfgFile = configFile
+	config.DefaultConfigValues = nil
+	config.AllowedSettings = nil
+	internal.ConfigureSettings(config.PG)
+
+	config.InitConfig()
+
+	assert.False(t, viper.IsSet(config.PgBackRestStanza))
+	_, envSet := os.LookupEnv(config.PgBackRestStanza)
+	assert.False(t, envSet)
+}
+
 func resetToDefaults() {
 	viper.Reset()
 	internal.ConfigureSettings(config.PG)
