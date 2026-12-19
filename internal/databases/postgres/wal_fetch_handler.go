@@ -14,6 +14,12 @@ import (
 	"github.com/wal-g/wal-g/utility"
 )
 
+// Tests replace these to simulate a prefetch directory on another filesystem.
+var (
+	renameFile     = os.Rename
+	copyPrefetched = copyPrefetchedFile
+)
+
 type InvalidWalFileMagicError struct {
 	error
 }
@@ -48,8 +54,16 @@ func HandleWALFetch(ctx context.Context,
 				break
 			}
 
-			err = os.Rename(prefetched, location)
-			if err != nil {
+			err = renameFile(prefetched, location)
+			if isCrossDeviceError(err) {
+				err = copyPrefetched(prefetched, location)
+				if err != nil {
+					tracelog.ErrorLogger.Printf("Prefetch error: could not copy %s to %s: %v", prefetched, location, err)
+					_ = os.Remove(location)
+					break
+				}
+				_ = os.Remove(prefetched)
+			} else if err != nil {
 				return err
 			}
 
@@ -113,4 +127,21 @@ func checkWALFileMagic(prefetched string) error {
 	}
 
 	return nil
+}
+
+func copyPrefetchedFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer utility.LoggedClose(in, "")
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	_, err = utility.FastCopy(out, in)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
