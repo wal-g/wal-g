@@ -521,25 +521,35 @@ func decodeHeaders(encodedHeaders string) (map[string]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("headers expected to be a list in YAML: %w", err)
 		}
-		interfaces = reformHeaderListToMap(headerList)
+		interfaces, err = reformHeaderListToMap(headerList)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	headers := map[string]string{}
 
 	for k, v := range interfaces {
-		headers[k] = v.(string)
+		value, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("header %q value expected to be a string in YAML, got %T", k, v)
+		}
+		headers[k] = value
 	}
 
 	return headers, nil
 }
 
-func reformHeaderListToMap(headerList []interface{}) map[string]interface{} {
+func reformHeaderListToMap(headerList []interface{}) (map[string]interface{}, error) {
 	headers := map[string]interface{}{}
 	for _, header := range headerList {
-		ma := header.(map[string]interface{})
+		ma, ok := header.(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("headers list item expected to be a mapping in YAML, got %T", header)
+		}
 		for k, v := range ma {
 			headers[k] = v
 		}
 	}
-	return headers
+	return headers, nil
 }
