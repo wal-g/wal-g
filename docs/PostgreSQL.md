@@ -878,10 +878,10 @@ wal-g --config /etc/wal-g/pg16.json backup-fetch /path/to/restore LATEST
 
 Start a restored backup with the binaries of the old major version. For point-in-time recovery, use the old path in `restore_command` as well.
 
-When the old backups are no longer needed, delete the old path:
+When the old backups are no longer needed, delete the old path. If you use [failover storages](FailoverStorages.md), `WALG_S3_PREFIX` changes only the primary storage, so use a separate configuration file with the old paths for all storages. Run the command without `--confirm` first and check that it lists only objects of the old cluster:
 
 ```bash
-WALG_S3_PREFIX=s3://bucket/cluster/pg16 wal-g delete everything FORCE --confirm
+WALG_S3_PREFIX=s3://bucket/cluster/pg16 wal-g delete everything FORCE
 ```
 
 Delete commands also process nested paths. If the new path is inside the old one (for example, old `s3://bucket/cluster` and new `s3://bucket/cluster/pg17`), do not run any `delete` command on the old path, including `delete garbage`: it would delete the backups and WAL of the new cluster too.
