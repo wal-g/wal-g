@@ -165,7 +165,7 @@ func createRestorePoint(ctx context.Context, conn *pgx.Conn, restorePointName st
 		restoreLSNs, err = queryRunner.CreateGreenplumRestorePoint(ctx, restorePointName)
 		if err == nil {
 			timelineBySegment = readTimelineBySegmentBestEffort(
-				ctx, restoreLSNs, queryRunner.ReadTimelineBySegment)
+				ctx, restoreLSNs, timeLine, queryRunner.ReadTimelineBySegment)
 			// After create restore point should archive related WAL log segments.
 			// This ensures the new cluster can retrieve complete WAL logs with the restore point for restoration.
 			globalCluster, gpVersion, _, err := getGpClusterInfo(ctx, conn)
@@ -203,6 +203,7 @@ func createRestorePoint(ctx context.Context, conn *pgx.Conn, restorePointName st
 func readTimelineBySegmentBestEffort(
 	ctx context.Context,
 	restoreLSNs map[int]string,
+	coordinatorTimeline uint32,
 	read func(context.Context) (map[int]uint32, error),
 ) map[int]uint32 {
 	timelines, err := read(ctx)
@@ -211,6 +212,7 @@ func readTimelineBySegmentBestEffort(
 			"Failed to read Greenplum per-segment timelines, continuing with the coordinator timeline: %v", err)
 		return nil
 	}
+	timelines[-1] = coordinatorTimeline
 	if err := validateRestorePointTimelines(restoreLSNs, timelines); err != nil {
 		tracelog.WarningLogger.Printf(
 			"Invalid Greenplum per-segment timelines, continuing with the coordinator timeline: %v", err)

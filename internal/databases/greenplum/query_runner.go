@@ -119,13 +119,12 @@ func (queryRunner *GpQueryRunner) buildReadTimelineBySegment() (string, error) {
 	}
 
 	return fmt.Sprintf(`SELECT gp_segment_id, %s
-FROM gp_dist_random('gp_id')
-UNION ALL
-SELECT -1, %s;`, timelineExpression, timelineExpression), nil
+FROM gp_dist_random('gp_id');`, timelineExpression), nil
 }
 
-// ReadTimelineBySegment returns the current WAL timeline for every primary
-// segment and the coordinator (content ID -1).
+// ReadTimelineBySegment returns WAL timelines for primary segments only.
+// A UNION ALL branch for the coordinator can run pg_walfile_name on a segment
+// and pair the coordinator's LSN with that segment's timeline.
 func (queryRunner *GpQueryRunner) ReadTimelineBySegment(ctx context.Context) (map[int]uint32, error) {
 	query, err := queryRunner.buildReadTimelineBySegment()
 	if err != nil {

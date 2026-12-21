@@ -68,7 +68,12 @@ timestamp alone cannot establish that. Reservation release remains a separate
 protocol change, not a consequence of ignoring empty directories.
 Removing a sentinel also does not protect a restore that has already read it.
 
-## Greenplum and Cloudberry incremental backups
+## Greenplum and Cloudberry backups
+
+- Read the coordinator timeline separately from the primary segment query.
+  Cloudberry can evaluate a `UNION ALL SELECT -1, ...` branch on a segment
+  and use its local timeline for the coordinator. See
+  `internal/databases/greenplum/query_runner_timeline_test.go`.
 
 - The Greenplum AO delta setting must apply before the PostgreSQL bundle skips files by mtime.
   With AO deltas disabled, a file below the shared-storage threshold can reuse its parent tar copy by mtime.

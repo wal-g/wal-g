@@ -26,7 +26,8 @@ func TestBuildReadTimelineBySegmentUsesVersionedWalFunctions(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, query, test.function)
 			require.Contains(t, query, "gp_dist_random('gp_id')")
-			require.Contains(t, query, "SELECT -1")
+			require.NotContains(t, query, "UNION")
+			require.NotContains(t, query, "SELECT -1")
 		})
 	}
 }
@@ -41,18 +42,20 @@ func TestValidateRestorePointTimelinesRequiresExactTopology(t *testing.T) {
 
 func TestReadTimelineBySegmentBestEffort(t *testing.T) {
 	restoreLSNs := map[int]string{-1: "0/10", 0: "0/20"}
-	valid := map[int]uint32{-1: 1, 0: 2}
+	const coordinatorTimeline = 3
 
 	actual := readTimelineBySegmentBestEffort(
 		t.Context(),
 		restoreLSNs,
-		func(context.Context) (map[int]uint32, error) { return valid, nil },
+		coordinatorTimeline,
+		func(context.Context) (map[int]uint32, error) { return map[int]uint32{0: 5}, nil },
 	)
-	require.Equal(t, valid, actual)
+	require.Equal(t, map[int]uint32{-1: 3, 0: 5}, actual)
 
 	actual = readTimelineBySegmentBestEffort(
 		t.Context(),
 		restoreLSNs,
+		coordinatorTimeline,
 		func(context.Context) (map[int]uint32, error) { return nil, errors.New("query failed") },
 	)
 	require.Nil(t, actual)
@@ -60,7 +63,8 @@ func TestReadTimelineBySegmentBestEffort(t *testing.T) {
 	actual = readTimelineBySegmentBestEffort(
 		t.Context(),
 		restoreLSNs,
-		func(context.Context) (map[int]uint32, error) { return map[int]uint32{-1: 1}, nil },
+		coordinatorTimeline,
+		func(context.Context) (map[int]uint32, error) { return map[int]uint32{}, nil },
 	)
 	require.Nil(t, actual)
 }
