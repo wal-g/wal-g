@@ -24,10 +24,10 @@ func TestBuildReadTimelineBySegmentUsesVersionedWalFunctions(t *testing.T) {
 			runner := &GpQueryRunner{PgQueryRunner: &postgres.PgQueryRunner{Version: test.version}}
 			query, err := runner.buildReadTimelineBySegment()
 			require.NoError(t, err)
-			require.Contains(t, query, test.function)
-			require.Contains(t, query, "gp_dist_random('gp_id')")
-			require.NotContains(t, query, "UNION")
-			require.NotContains(t, query, "SELECT -1")
+			require.Contains(t, query, "pg_catalog.substr(pg_catalog."+test.function+"(pg_catalog.")
+			require.Contains(t, query, "FROM gp_dist_random('pg_catalog.gp_id')")
+			require.Contains(t, query, "UNION ALL\nSELECT -1, pg_catalog.substr(")
+			require.Contains(t, query, "FROM pg_catalog.gp_id")
 		})
 	}
 }
@@ -42,20 +42,18 @@ func TestValidateRestorePointTimelinesRequiresExactTopology(t *testing.T) {
 
 func TestReadTimelineBySegmentBestEffort(t *testing.T) {
 	restoreLSNs := map[int]string{-1: "0/10", 0: "0/20"}
-	const coordinatorTimeline = 3
+	valid := map[int]uint32{-1: 1, 0: 2}
 
 	actual := readTimelineBySegmentBestEffort(
 		t.Context(),
 		restoreLSNs,
-		coordinatorTimeline,
-		func(context.Context) (map[int]uint32, error) { return map[int]uint32{0: 5}, nil },
+		func(context.Context) (map[int]uint32, error) { return valid, nil },
 	)
-	require.Equal(t, map[int]uint32{-1: 3, 0: 5}, actual)
+	require.Equal(t, valid, actual)
 
 	actual = readTimelineBySegmentBestEffort(
 		t.Context(),
 		restoreLSNs,
-		coordinatorTimeline,
 		func(context.Context) (map[int]uint32, error) { return nil, errors.New("query failed") },
 	)
 	require.Nil(t, actual)
@@ -63,8 +61,7 @@ func TestReadTimelineBySegmentBestEffort(t *testing.T) {
 	actual = readTimelineBySegmentBestEffort(
 		t.Context(),
 		restoreLSNs,
-		coordinatorTimeline,
-		func(context.Context) (map[int]uint32, error) { return map[int]uint32{}, nil },
+		func(context.Context) (map[int]uint32, error) { return map[int]uint32{-1: 1}, nil },
 	)
 	require.Nil(t, actual)
 }
