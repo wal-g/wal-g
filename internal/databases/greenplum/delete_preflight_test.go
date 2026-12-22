@@ -159,3 +159,27 @@ func TestSegmentProtectionEmptyCatalogAndMissingMapping(t *testing.T) {
 	_, err = NewSegDeleteHandler(t.Context(), populated, 1, DeleteArgs{}, SegDeleteTarget)
 	require.ErrorContains(t, err, "missing mapped segment backup for contentID 1: "+firstSegBackup+" (cluster backup backup_1)")
 }
+
+func TestDeleteTempLimitStopsBeforeStorageWrites(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+	t.Setenv("TEMP", dir)
+	t.Setenv(conf.DeleteTempFileLimit, "39")
+	root := preflightClusterFixture(t)
+	base := root.GetSubFolder(FormatSegmentStoragePrefix(1)).GetSubFolder(utility.BaseBackupPath)
+	manifest := strings.NewReader(`{"Files":{"a":{"StoragePath":"live"}}}`)
+	require.NoError(t, base.PutObject(t.Context(), secondSegBackup+"/ao_files_metadata.json", manifest))
+	var writes atomic.Int64
+	observed := preflightObservedFolder{Folder: root, writes: &writes}
+	h, err := NewDeleteHandler(t.Context(), observed, DeleteArgs{Confirmed: true})
+	require.NoError(t, err)
+	target, err := h.FindTargetByName("backup_2")
+	require.NoError(t, err)
+	err = h.DeleteBeforeTarget(t.Context(), target)
+	require.ErrorContains(t, err, conf.DeleteTempFileLimit)
+	require.Zero(t, writes.Load())
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, files)
+}

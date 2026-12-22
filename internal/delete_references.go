@@ -20,8 +20,8 @@ const deletionReferenceSize = sha256.Size + 8
 var ErrConflictingReferenceSize = errors.New("conflicting sizes for a shared object")
 
 type DeletionReferences struct {
-	files         []*os.File
-	input, sorted *os.File
+	files         []*deletionTempFile
+	input, sorted *deletionTempFile
 	count         int64
 }
 
@@ -32,8 +32,8 @@ func NewDeletionReferences() (*DeletionReferences, error) {
 	return r, err
 }
 
-func (r *DeletionReferences) newFile() (*os.File, error) {
-	f, err := os.CreateTemp("", "wal-g-references-*")
+func (r *DeletionReferences) newFile() (*deletionTempFile, error) {
+	f, err := newDeletionTempFile("wal-g-references-*")
 	if err == nil {
 		r.files = append(r.files, f)
 	}
@@ -42,9 +42,7 @@ func (r *DeletionReferences) newFile() (*os.File, error) {
 
 func (r *DeletionReferences) Close() {
 	for _, f := range r.files {
-		name := f.Name()
-		_ = f.Close()
-		_ = os.Remove(name)
+		f.remove()
 	}
 }
 
@@ -80,24 +78,29 @@ func (r *DeletionReferences) Seal() error {
 		r.sorted = r.input
 		return nil
 	}
+	r.input.remove()
 	for len(runs) > 1 {
-		var next []*os.File
+		var next []*deletionTempFile
 		for len(runs) > 0 {
 			n := min(32, len(runs))
 			file, err := r.merge(runs[:n])
 			if err != nil {
 				return err
 			}
+			// merge has closed its readers, including on Windows.
+			for _, run := range runs[:n] {
+				run.remove()
+			}
 			next = append(next, file)
 			runs = runs[n:]
 		}
 		runs = next
 	}
-	r.sorted, err = os.Open(runs[0].Name())
+	runs[0].File, err = os.Open(runs[0].path)
 	if err != nil {
 		return err
 	}
-	r.files = append(r.files, r.sorted)
+	r.sorted = runs[0]
 	stat, err := r.sorted.Stat()
 	if err != nil {
 		return err
@@ -106,8 +109,8 @@ func (r *DeletionReferences) Seal() error {
 	return nil
 }
 
-func (r *DeletionReferences) sortRuns() ([]*os.File, error) {
-	var runs []*os.File
+func (r *DeletionReferences) sortRuns() ([]*deletionTempFile, error) {
+	var runs []*deletionTempFile
 	for {
 		buffer := make([]byte, 32768*deletionReferenceSize)
 		n, err := io.ReadFull(r.input, buffer)
@@ -163,7 +166,7 @@ func (h *referenceHeap) Pop() interface{} {
 	return v
 }
 
-func (r *DeletionReferences) merge(runs []*os.File) (*os.File, error) {
+func (r *DeletionReferences) merge(runs []*deletionTempFile) (*deletionTempFile, error) {
 	out, err := r.newFile()
 	if err != nil {
 		return nil, err
@@ -171,7 +174,7 @@ func (r *DeletionReferences) merge(runs []*os.File) (*os.File, error) {
 	w := bufio.NewWriter(out)
 	h := &referenceHeap{}
 	for _, runFile := range runs {
-		f, err := os.Open(runFile.Name())
+		f, err := os.Open(runFile.path)
 		if err != nil {
 			return nil, err
 		}

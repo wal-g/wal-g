@@ -44,6 +44,7 @@ const (
 	CompressionMethodSetting      = "WALG_COMPRESSION_METHOD"
 	ZstdLevelSetting              = "WALG_ZSTD_LEVEL"
 	StoragePrefixSetting          = "WALG_STORAGE_PREFIX"
+	DeleteTempFileLimit           = "WALG_DELETE_TEMP_FILE_LIMIT"
 	DiskRateLimitSetting          = "WALG_DISK_RATE_LIMIT"
 	NetworkRateLimitSetting       = "WALG_NETWORK_RATE_LIMIT"
 	UseWalDeltaSetting            = "WALG_USE_WAL_DELTA"
@@ -398,6 +399,7 @@ var (
 		CompressionMethodSetting:      true,
 		ZstdLevelSetting:              true,
 		StoragePrefixSetting:          true,
+		DeleteTempFileLimit:           true,
 		DiskRateLimitSetting:          true,
 		NetworkRateLimitSetting:       true,
 		UseWalDeltaSetting:            true,
