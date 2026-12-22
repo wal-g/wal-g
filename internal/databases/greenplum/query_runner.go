@@ -111,17 +111,20 @@ func (queryRunner *GpQueryRunner) buildReadTimelineBySegment() (string, error) {
 	var timelineExpression string
 	switch {
 	case queryRunner.Version >= 100000:
-		timelineExpression = "SUBSTR(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_insert_lsn()), 1, 8)"
+		timelineExpression = "pg_catalog.substr(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_insert_lsn()), 1, 8)"
 	case queryRunner.Version >= 90000:
-		timelineExpression = "SUBSTR(pg_catalog.pg_xlogfile_name(pg_catalog.pg_current_xlog_insert_location()), 1, 8)"
+		timelineExpression = "pg_catalog.substr(pg_catalog.pg_xlogfile_name(pg_catalog.pg_current_xlog_insert_location()), 1, 8)"
 	default:
 		return "", postgres.NewUnsupportedPostgresVersionError(queryRunner.Version)
 	}
 
+	// Without FROM, Cloudberry can evaluate pg_walfile_name on a segment
+	// and report its local timeline for the coordinator.
 	return fmt.Sprintf(`SELECT gp_segment_id, %s
-FROM gp_dist_random('gp_id')
+FROM gp_dist_random('pg_catalog.gp_id')
 UNION ALL
-SELECT -1, %s;`, timelineExpression, timelineExpression), nil
+SELECT -1, %s
+FROM pg_catalog.gp_id;`, timelineExpression, timelineExpression), nil
 }
 
 // ReadTimelineBySegment returns the current WAL timeline for every primary
