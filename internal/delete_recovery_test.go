@@ -397,8 +397,8 @@ func TestRecoveryGreenplumDirectMappingAndUnknownReferences(t *testing.T) {
 	retry, err := greenplum.PlanRecoveryDeletion(t.Context(), root, "default", []string{"backup_B1"}, false)
 	require.NoError(t, err)
 	defer retry.Close()
-	require.NoError(t, retry.Execute(t.Context(), true))
-	recoveryExists(t, segBase, "aosegments/garbage_aoseg", false)
+	require.ErrorContains(t, retry.Execute(t.Context(), true), "incomplete cleanup: segment mapping unavailable for cluster backup backup_B1")
+	recoveryExists(t, segBase, "aosegments/garbage_aoseg", true)
 	recoveryExists(t, root, "delete_recovery/greenplum/backup_B1.json", false)
 }
 

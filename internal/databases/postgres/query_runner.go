@@ -516,7 +516,7 @@ func (queryRunner *PgQueryRunner) ReadTimeline(ctx context.Context) (timeline ui
 		}
 	} else {
 		var hex string
-		err = conn.QueryRow(ctx, "SELECT SUBSTR(pg_catalog.pg_xlogfile_name(pg_catalog.pg_current_xlog_insert_location()), "+
+		err = conn.QueryRow(ctx, "SELECT pg_catalog.substr(pg_catalog.pg_xlogfile_name(pg_catalog.pg_current_xlog_insert_location()), "+
 			"1, 8) AS timeline").Scan(&hex)
 		if err != nil {
 			return

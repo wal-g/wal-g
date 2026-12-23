@@ -46,9 +46,8 @@ var (
 				userDataRaw = viper.GetString(conf.SentinelUserDataSetting)
 			}
 
-			if deltaFromName == "" && deltaFromUserData == "" {
-				fullBackup = true
-			}
+			aoDelta, err := readAODelta()
+			tracelog.ErrorLogger.FatalOnError(err)
 			deltaBaseSelector, err := internal.NewDeltaBaseSelector(
 				deltaFromName, deltaFromUserData, postgres.NewGenericMetaFetcher())
 			tracelog.ErrorLogger.FatalOnError(err)
@@ -63,11 +62,11 @@ var (
 
 			arguments := postgres.NewBackupArguments(uploader, dataDirectory, utility.BaseBackupPath,
 				permanent, verifyPageChecksums,
-				fullBackup, storeAllCorruptBlocks,
+				fullBackup || (deltaFromName == "" && deltaFromUserData == ""), storeAllCorruptBlocks,
 				tarBallComposerType, greenplum.NewSegDeltaBackupConfigurator(deltaBaseSelector),
 				userData, viper.GetBool(conf.WithoutFilesMetadataSetting), countJournals, false, false)
 
-			backupHandler, err := greenplum.NewSegBackupHandler(cmd.Context(), arguments)
+			backupHandler, err := greenplum.NewSegBackupHandler(cmd.Context(), arguments, aoDelta)
 			tracelog.ErrorLogger.FatalOnError(err)
 			backupHandler.HandleBackupPush(cmd.Context())
 		},

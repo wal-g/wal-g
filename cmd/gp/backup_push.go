@@ -1,6 +1,7 @@
 package gp
 
 import (
+	"fmt"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -65,7 +66,9 @@ var (
 			uploader, err := internal.ConfigureUploaderToFolder(rootFolder)
 			tracelog.ErrorLogger.FatalOnError(err)
 
-			arguments := greenplum.NewBackupArguments(uploader, permanent, fullBackup, userData, prepareSegmentFwdArgs(), logsDir,
+			aoDelta, err := readAODelta()
+			tracelog.ErrorLogger.FatalOnError(err)
+			arguments := greenplum.NewBackupArguments(uploader, permanent, fullBackup, userData, prepareSegmentFwdArgs(aoDelta), logsDir,
 				segPollInterval, segPollRetries, deltaBaseSelector, countJournals, pretty, jsonOutput)
 			backupHandler, err := greenplum.NewBackupHandler(cmd.Context(), arguments)
 			tracelog.ErrorLogger.FatalOnError(err)
@@ -82,9 +85,18 @@ var (
 	countJournals     = false
 )
 
+func readAODelta() (bool, error) {
+	enabled, err := conf.GetBoolSettingDefault(conf.GPAoDelta, true)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", conf.GPAoDelta, err)
+	}
+	return enabled, nil
+}
+
 // prepare arguments that are going to be forwarded to segments
-func prepareSegmentFwdArgs() []greenplum.SegmentFwdArg {
+func prepareSegmentFwdArgs(aoDelta bool) []greenplum.SegmentFwdArg {
 	args := []greenplum.SegmentFwdArg{
+		{Name: conf.ToFlagName(conf.GPAoDelta), Value: strconv.FormatBool(aoDelta)},
 		{Name: permanentFlag, Value: strconv.FormatBool(permanent)},
 		{Name: countJournalsFlag, Value: strconv.FormatBool(countJournals)},
 	}

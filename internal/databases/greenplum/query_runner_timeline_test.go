@@ -24,9 +24,10 @@ func TestBuildReadTimelineBySegmentUsesVersionedWalFunctions(t *testing.T) {
 			runner := &GpQueryRunner{PgQueryRunner: &postgres.PgQueryRunner{Version: test.version}}
 			query, err := runner.buildReadTimelineBySegment()
 			require.NoError(t, err)
-			require.Contains(t, query, test.function)
-			require.Contains(t, query, "gp_dist_random('gp_id')")
-			require.Contains(t, query, "SELECT -1")
+			require.Contains(t, query, "pg_catalog.substr(pg_catalog."+test.function+"(pg_catalog.")
+			require.Contains(t, query, "FROM gp_dist_random('pg_catalog.gp_id')")
+			require.Contains(t, query, "UNION ALL\nSELECT -1, pg_catalog.substr(")
+			require.Contains(t, query, "FROM pg_catalog.gp_id")
 		})
 	}
 }

@@ -492,7 +492,7 @@ Output consists of:
 2. A list that shows WAL segments in chronological order grouped by timeline and status.
 
 #### `timeline`
-Check if the current cluster timeline is greater than or equal to any of the storage WAL segments timelines. This check is useful to detect split-brain conflicts. Please note that this check works correctly only if new storage created, or the existing one cleaned when restoring from the backup or performing `pg_upgrade`.
+Check if the current cluster timeline is greater than or equal to any of the storage WAL segments timelines. This check is useful to detect split-brain conflicts. Please note that this check works correctly only if new storage created, or the existing one cleaned when restoring from the backup or performing `pg_upgrade` (see [Major version upgrade](#major-version-upgrade)).
 
 Output consists of:
 
@@ -703,11 +703,11 @@ Flags:
 
 For PostgreSQL, ``wal-g delete retain`` and ``wal-g delete before`` sort backups using the **timeline** and WAL **segment number** parsed from the backup name (``base_<timeline>...``) unless you change that behavior.
 
-After a **major version upgrade** (for example ``pg_upgrade``) or a new data directory, the cluster timeline often **starts again at a low value** while backups from the old cluster remain in the same bucket or prefix. Then name-based order is **not** the same as real-world time: ``retain`` may keep old backups and delete **new** ones even when you meant to keep the latest *N* backups. See [issue #636](https://github.com/wal-g/wal-g/issues/636).
+With the ``--use-sentinel-time`` flag, WAL-G orders backups by **start time** from each backup's metadata. If metadata cannot be read for some backups, WAL-G **falls back** to timeline and segment ordering.
 
-Use the ``--use-sentinel-time`` flag on ``wal-g delete`` so WAL-G orders backups by **start time** from each backup's sentinel/metadata (when metadata is present for backups in storage). If metadata cannot be read for some backups, WAL-G **falls back** to timeline and segment ordering.
+In this mode, leftovers of failed or partially deleted backups are not deleted, because WAL-G cannot distinguish them from a backup that is being created by a concurrent ``backup-push`` ([#1288](https://github.com/wal-g/wal-g/issues/1288)). ``delete garbage`` ignores this flag and always uses timeline and segment ordering.
 
-**Mitigations:** prefer a **separate storage path or bucket** per major PostgreSQL version so pre- and post-upgrade backups are not mixed; always run without ``--confirm`` first to dry-run.
+Name order differs from time order when backups of different clusters share one storage path, for example after a major version upgrade. This flag does not make such a shared path safe: see [Major version upgrade](#major-version-upgrade).
 
 ```bash
 wal-g delete retain FULL 5 --use-sentinel-time --confirm
@@ -843,6 +843,55 @@ wal-g pgbackrest wal-show
 ```
 
 [Information about failover storages configuration](FailoverStorages.md)
+
+Major version upgrade
+---------------------
+
+Keep backups and WAL of the old and the new cluster apart: after a major version upgrade, change the bucket or add the major version to the storage prefix (for example, `WALG_S3_PREFIX`):
+
+```bash
+WALG_S3_PREFIX=s3://bucket/cluster/pg16   # before the upgrade
+WALG_S3_PREFIX=s3://bucket/cluster/pg17   # after the upgrade
+```
+
+Change the path on all nodes of the cluster and in every job that runs WAL-G (`archive_command`, `restore_command`, backup and delete jobs) before the new cluster starts archiving WAL. The first `backup-push` to an empty path makes a full backup.
+
+### Why not keep the old path
+
+`pg_upgrade` starts the new cluster on timeline 1 with a new system identifier. If both clusters share one path:
+
+- Delta `backup-push` fails with `Current database and database of base backup are not equal.` until a full backup is made.
+
+If the old cluster was on a timeline above 1, the new backups and WAL sort before the old ones by name:
+
+- `delete retain` and `delete before` delete the new backups and WAL ([#636](https://github.com/wal-g/wal-g/issues/636)).
+- `delete garbage` deletes the new backups and WAL while backups of the old cluster remain ([#2896](https://github.com/wal-g/wal-g/issues/2896)).
+- History files (`NNNNNNNN.history`) of the old cluster remain in storage and are never overwritten, so archiving, promote and standby recovery can fail.
+
+`--use-sentinel-time` fixes only `delete retain` and `delete before`.
+
+### Backups of the old cluster
+
+Backups and WAL of the old cluster stay in the old path. To list or restore them, pass the old path to each command, or create a separate configuration file with the old path and pass it with `--config`:
+
+```bash
+WALG_S3_PREFIX=s3://bucket/cluster/pg16 wal-g backup-list --detail
+wal-g --config /etc/wal-g/pg16.json backup-fetch /path/to/restore LATEST
+```
+
+> **Warning:** do not change the path in the main WAL-G configuration, even temporarily. `archive_command` uses the same configuration, so WAL of the new cluster immediately starts going to the old path, and the WAL archive in the new path gets a gap.
+
+Start a restored backup with the binaries of the old major version. For point-in-time recovery, use the old path in `restore_command` as well.
+
+When the old backups are no longer needed, delete the old path. If you use [failover storages](FailoverStorages.md), `WALG_S3_PREFIX` changes only the primary storage, so use a separate configuration file with the old paths for all storages. Run the command without `--confirm` first and check that it lists only objects of the old cluster:
+
+```bash
+WALG_S3_PREFIX=s3://bucket/cluster/pg16 wal-g delete everything FORCE
+```
+
+Delete commands also process nested paths. If the new path is inside the old one (for example, old `s3://bucket/cluster` and new `s3://bucket/cluster/pg17`), do not run any `delete` command on the old path, including `delete garbage`: it would delete the backups and WAL of the new cluster too.
+
+If your storage supports lifecycle (expiration) rules, a good practice is to set one with an age well above your backup retention period. Then the old path is cleaned up without any extra steps. Be aware that this rule also deletes permanent backups (marked with [`backup-mark`](#backup-mark)).
 
 Playground
 -----------

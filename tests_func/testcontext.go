@@ -40,10 +40,16 @@ func WalgUtilFromTestContext(tctx *TestContext, host string) *helpers.WalgUtil {
 }
 
 func S3StorageFromTestContext(tctx *TestContext, host string) *helpers.S3Storage {
+	port := strconv.Itoa(helpers.S3PORT)
+	if tctx.database == "mongodb" {
+		port = tctx.Env["S3_PORT"]
+	}
 	return helpers.NewS3Storage(
 		tctx.Context,
 		tctx.ContainerFQDN(host),
+		port,
 		tctx.Env["S3_BUCKET"],
+		tctx.Env["WALG_S3_PREFIX"],
 		tctx.Env["S3_ACCESS_KEY"],
 		tctx.Env["S3_SECRET_KEY"])
 }
@@ -82,6 +88,7 @@ type DBVersion struct {
 }
 
 type TestContext struct {
+	database           string
 	EnvFilePath        string
 	Infra              *helpers.Infra
 	Env                map[string]string
@@ -135,6 +142,7 @@ func CreateTestContext(database string) (tctx *TestContext, err error) {
 	}
 
 	tctx = &TestContext{
+		database:    database,
 		EnvFilePath: envFilePath,
 		Context:     context.Background(),
 		Version:     version,
@@ -160,7 +168,22 @@ func (tctx *TestContext) LoadEnv() (err error) {
 	}
 
 	// mix os.environ to our database params
-	tctx.Env = utils.MergeEnvs(tctx.Env, utils.ParseEnvLines(os.Environ()))
+	environ := utils.ParseEnvLines(os.Environ())
+	tctx.Env = utils.MergeEnvs(tctx.Env, environ)
+	if tctx.database == "mongodb" {
+		configPath, ok := environ["WALG_CONF_PATH"]
+		if !ok {
+			configPath = "/etc/wal-g/wal-g.yaml"
+		}
+		if ext := filepath.Ext(configPath); !path.IsAbs(configPath) || (ext != ".yaml" && ext != ".yml") {
+			return fmt.Errorf("MongoDB WALG_CONF_PATH must be an absolute YAML path")
+		}
+		tctx.Env["WALG_CONF_PATH"] = configPath
+		filename := filepath.Join(filepath.Dir(tctx.EnvFilePath), "mongodb-wal-g.yaml")
+		if err := writeMongoWalgConfig(filename, tctx.Env); err != nil {
+			return err
+		}
+	}
 	tctx.Infra = InfraFromTestContext(tctx)
 	return tctx.Infra.Setup()
 }

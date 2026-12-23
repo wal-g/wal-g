@@ -164,3 +164,20 @@ func TestVerifyPagedFileBase_UsesSegmentBlockOffset(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, corruptBlocks)
 }
+
+func TestVerifySinglePage_ChecksLayout14Checksum(t *testing.T) {
+	page := buildValidChecksummedPage(t, 0, 0)
+	page[18] = 14 // low byte of pd_pagesize_version
+	checksum := pgChecksumPage(0, &page)
+	binary.LittleEndian.PutUint16(page[PdChecksumOffset:], checksum)
+	path := writeRelation(t, page)
+
+	corrupted, err := verifySinglePage(path, 0, 0, bytes.NewReader(page[:]), retryDisabled)
+	require.NoError(t, err)
+	require.False(t, corrupted)
+
+	page[6000] ^= 1
+	corrupted, err = verifySinglePage(path, 0, 0, bytes.NewReader(page[:]), retryDisabled)
+	require.NoError(t, err)
+	require.True(t, corrupted)
+}

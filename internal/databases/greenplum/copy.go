@@ -108,11 +108,11 @@ func sleepContext(ctx context.Context, delay time.Duration) error {
 }
 
 type greenplumCopyState struct {
+	// Limits concurrent source lookups when planning shared files. S3 uses
+	// HeadObject for each uncached shared file.
 	statConcurrency int
 
-	backupState    map[string]uint8
 	backupDepths   map[string]int
-	segmentState   map[string]uint8
 	segmentDepths  map[string]int
 	segmentBackups map[string]postgres.Backup
 
@@ -136,9 +136,7 @@ func newGreenplumCopyState(
 	state := &greenplumCopyState{
 		statConcurrency: statConcurrency,
 
-		backupState:    make(map[string]uint8),
 		backupDepths:   make(map[string]int),
-		segmentState:   make(map[string]uint8),
 		segmentDepths:  make(map[string]int),
 		segmentBackups: make(map[string]postgres.Backup),
 		walFolders:     make(map[string]walFolderIndex),
@@ -309,9 +307,6 @@ func addGreenplumBackupChain(
 	name string,
 	state *greenplumCopyState,
 ) (internal.Backup, BackupSentinelDto, int, error) {
-	if state.backupState[name] == 1 {
-		return internal.Backup{}, BackupSentinelDto{}, 0, fmt.Errorf("cycle in Greenplum incremental backup chain at %q", name)
-	}
 	backup, err := internal.GetBackupByName(ctx, name, utility.BaseBackupPath, plan.From)
 	if err != nil {
 		return internal.Backup{}, BackupSentinelDto{}, 0, err
@@ -320,10 +315,9 @@ func addGreenplumBackupChain(
 	if err := backup.FetchSentinel(ctx, &sentinel); err != nil {
 		return internal.Backup{}, BackupSentinelDto{}, 0, fmt.Errorf("read Greenplum backup %q sentinel: %w", name, err)
 	}
-	if state.backupState[name] == 2 {
-		return backup, sentinel, state.backupDepths[name], nil
+	if depth, ok := state.backupDepths[name]; ok {
+		return backup, sentinel, depth, nil
 	}
-	state.backupState[name] = 1
 	depth := 0
 	if sentinel.IncrementFrom != nil {
 		// Include each ancestor's own restore point and WAL without extending its history.
@@ -345,7 +339,6 @@ func addGreenplumBackupChain(
 		return internal.Backup{}, BackupSentinelDto{}, 0, err
 	}
 	state.backupDepths[name] = depth
-	state.backupState[name] = 2
 	return backup, sentinel, depth, nil
 }
 
@@ -357,11 +350,8 @@ func addGreenplumSegmentChain(
 	state *greenplumCopyState,
 ) (int, error) {
 	key := segmentBackupKey(contentID, name)
-	switch state.segmentState[key] {
-	case 1:
-		return 0, fmt.Errorf("cycle in Greenplum segment %d backup chain at %q", contentID, name)
-	case 2:
-		return state.segmentDepths[key], nil
+	if depth, ok := state.segmentDepths[key]; ok {
+		return depth, nil
 	}
 	start := time.Now()
 	var parentElapsed time.Duration
@@ -375,7 +365,6 @@ func addGreenplumSegmentChain(
 	if err != nil {
 		return 0, fmt.Errorf("read Greenplum segment %d backup %q sentinel: %w", contentID, name, err)
 	}
-	state.segmentState[key] = 1
 	depth := 0
 	if sentinel.IncrementFrom != nil {
 		parentStart := time.Now()
@@ -401,7 +390,6 @@ func addGreenplumSegmentChain(
 	}
 	state.segmentDepths[key] = depth
 	state.segmentBackups[key] = pgBackup
-	state.segmentState[key] = 2
 	tracelog.InfoLogger.Printf("Planned Greenplum segment %d backup %q in %s, excluding its parent backups",
 		contentID, name, time.Since(start)-parentElapsed)
 	return depth, nil

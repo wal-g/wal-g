@@ -234,7 +234,7 @@ Lists names and creation time of available backups.
 
 Is used to delete backups and WALs before them. By default, ``delete`` will perform a dry run. If you want to execute deletion, you have to add ``--confirm`` flag at the end of the command. Backups marked as permanent will not be deleted.
 
-For **PostgreSQL**, ``delete retain`` and ``delete before`` order backups using the timeline and WAL segment embedded in each backup name by default. After a **major upgrade** (e.g. ``pg_upgrade``) the timeline often resets while older backups stay in the same storage, so that order may **not** be chronological and ``retain`` can remove **new** backups by mistake. Pass the global flag ``--use-sentinel-time`` on ``delete`` to order by backup start time from sentinel/metadata when it is available; see [PostgreSQL.md](PostgreSQL.md#delete-retention-ordering-and-use-sentinel-time).
+For **PostgreSQL**, ``delete retain`` and ``delete before`` order backups using the timeline and WAL segment embedded in each backup name by default; see [PostgreSQL.md](PostgreSQL.md#delete-retention-ordering-and---use-sentinel-time). After a major version upgrade, use a new storage path: see [Major version upgrade](PostgreSQL.md#major-version-upgrade).
 
 ``delete`` can operate in four modes: ``retain``, ``before``, ``everything`` and ``target``.
 
@@ -267,7 +267,7 @@ If `FIND_FULL` is specified, WAL-G will calculate minimum backup needed to keep 
 
 ``retain 5 --after 2019-12-12T12:12:12`` keep 5 most recent backups and backups made after 2019-12-12 12:12:12
 
-``retain FULL 5 --use-sentinel-time`` (PostgreSQL) same as ``retain FULL 5`` but order backups by sentinel start time—use when mixing backups across a timeline reset (e.g. after major upgrade); still add ``--confirm`` to run deletion
+``retain FULL 5 --use-sentinel-time`` (PostgreSQL) same as ``retain FULL 5`` but order backups by start time from backup metadata; still add ``--confirm`` to run deletion
 
 ``before base_000010000123123123`` will fail if `base_000010000123123123` is delta
 
@@ -444,7 +444,7 @@ WAL-G relies heavily on unit tests. These tests do not require S3 configuration 
 export USE_BROTLI=1
 make unittest
 ```
-For more information on testing, please consult [test](test), [testtools](testtools) and `unittest` section in [Makefile](Makefile).
+For more information on testing, please consult [test](https://github.com/wal-g/wal-g/tree/master/test), [testtools](https://github.com/wal-g/wal-g/tree/master/testtools) and `unittest` section in [Makefile](https://github.com/wal-g/wal-g/blob/master/Makefile).
 
 WAL-G will perform a round-trip compression/decompression test that generates a directory for data (e.g., data...), compressed files (e.g., compressed), and extracted files (e.g., extracted). These directories will only get cleaned up if the files in the original data directory match the files in the extracted one.
 
