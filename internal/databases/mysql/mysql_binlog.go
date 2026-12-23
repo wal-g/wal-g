@@ -165,7 +165,7 @@ func parseBinlogPreviousGTIDs(reader io.Reader, flavor string, result *mysql.GTI
 
 func GetBinlogPreviousGTIDsRemote(ctx context.Context, folder storage.Folder, filename string, flavor string) (mysql.GTIDSet, error) {
 	var result mysql.GTIDSet
-	binlogName := utility.TrimFileExtension(filename)
+	binlogName := trimCompressionExtension(filename)
 	fh, err := internal.DownloadAndDecompressStorageFile(ctx, internal.NewFolderReader(folder), binlogName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read binlog %s: %w", binlogName, err)
