@@ -84,7 +84,7 @@ func (backup *Backup) unwrapNew(
 	}
 
 	if isRestoreTarget {
-		if err := checkLabelTars(*backup, sequentialTarsToExtract); err != nil {
+		if err := checkLabelTars(*backup, filesToUnwrap, sequentialTarsToExtract); err != nil {
 			return nil, err
 		}
 	}

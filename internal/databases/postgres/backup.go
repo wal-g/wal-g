@@ -277,7 +277,7 @@ func (backup *Backup) unwrapOld(
 	}
 
 	if isRestoreTarget {
-		if err := checkLabelTars(*backup, sequentialTarsToExtract); err != nil {
+		if err := checkLabelTars(*backup, filesToUnwrap, sequentialTarsToExtract); err != nil {
 			return err
 		}
 	}
@@ -311,11 +311,16 @@ func IsPgControlRequired(backup Backup) bool {
 // checkLabelTars checks pg_control and backup_label of the restored backup.
 // They are not required from the parents of a delta backup: their files
 // are not used, the restored backup provides them.
-func checkLabelTars(backup Backup, sequentialTars []internal.ReaderMaker) error {
-	if IsPgControlRequired(backup) && !containsTar(sequentialTars, pgControlTarRe) {
+// Files left out by --mask are not required either.
+func checkLabelTars(backup Backup, filesToUnwrap map[string]bool, sequentialTars []internal.ReaderMaker) error {
+	isRequested := func(fileName string) bool {
+		return filesToUnwrap == nil || filesToUnwrap[fileName] // nil is UnwrapAll
+	}
+
+	if isRequested(PgControlPath) && IsPgControlRequired(backup) && !containsTar(sequentialTars, pgControlTarRe) {
 		return newPgControlNotFoundError()
 	}
-	if backup.FilesMetadataDto == nil {
+	if backup.FilesMetadataDto == nil || !isRequested(BackupLabelFilename) {
 		return nil
 	}
 	for tarName := range backup.FilesMetadataDto.TarFileSets {

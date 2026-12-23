@@ -129,26 +129,33 @@ func TestCheckLabelTars(t *testing.T) {
 	withLabel := newBackup(map[string][]string{"part_001.tar.br": {"base/1/1"}, "backup_label.tar.br": {"backup_label"}})
 	withoutLabel := newBackup(map[string][]string{"part_001.tar.br": {"base/1/1"}, "": nil})
 
-	assert.NoError(t, checkLabelTars(withLabel, makeTars("pg_control.tar.br", "backup_label.tar.br")))
-	assert.NoError(t, checkLabelTars(withoutLabel, makeTars("pg_control.tar")))
+	assert.NoError(t, checkLabelTars(withLabel, UnwrapAll, makeTars("pg_control.tar.br", "backup_label.tar.br")))
+	assert.NoError(t, checkLabelTars(withoutLabel, UnwrapAll, makeTars("pg_control.tar")))
 
-	err := checkLabelTars(withLabel, makeTars("backup_label.tar.br"))
+	err := checkLabelTars(withLabel, UnwrapAll, makeTars("backup_label.tar.br"))
 	assert.ErrorAs(t, err, &PgControlNotFoundError{})
 
-	err = checkLabelTars(withLabel, makeTars("pg_control.tar.br"))
+	err = checkLabelTars(withLabel, UnwrapAll, makeTars("pg_control.tar.br"))
 	assert.ErrorAs(t, err, &MissingTarsError{})
 	assert.ErrorContains(t, err, "[backup_label.tar.br]")
 
 	// Without files metadata only pg_control is checked.
 	noMetadata := newBackup(nil)
 	noMetadata.FilesMetadataDto = nil
-	assert.NoError(t, checkLabelTars(noMetadata, makeTars("pg_control.tar.br")))
-	err = checkLabelTars(noMetadata, nil)
+	assert.NoError(t, checkLabelTars(noMetadata, UnwrapAll, makeTars("pg_control.tar.br")))
+	err = checkLabelTars(noMetadata, UnwrapAll, nil)
 	assert.ErrorAs(t, err, &PgControlNotFoundError{})
 
 	// A full WAL-E backup has no pg_control tar.
 	walE, err := NewBackup(memory.NewFolder("", memory.NewKVS()), "base_000000010000000000000002_00000040")
 	require.NoError(t, err)
 	walE.SentinelDto = &BackupSentinelDto{}
-	assert.NoError(t, checkLabelTars(walE, nil))
+	assert.NoError(t, checkLabelTars(walE, UnwrapAll, nil))
+
+	// With --mask only the requested files are required.
+	assert.NoError(t, checkLabelTars(withLabel, map[string]bool{"/PG_VERSION": true}, nil))
+	pgControlOnly := map[string]bool{PgControlPath: true}
+	assert.NoError(t, checkLabelTars(withLabel, pgControlOnly, makeTars("pg_control.tar.br")))
+	err = checkLabelTars(withLabel, pgControlOnly, makeTars("backup_label.tar.br"))
+	assert.ErrorAs(t, err, &PgControlNotFoundError{})
 }
