@@ -280,6 +280,73 @@ func (mongodService *MongodService) FixReplset(rsConfig RsConfig) error {
 	return nil
 }
 
+type minValidOpTime struct {
+	TS bson.Timestamp `bson:"ts"`
+	T  int64          `bson:"t"`
+}
+
+type minValidFix struct {
+	id    bson.ObjectID
+	begin minValidOpTime
+	top   minValidOpTime
+}
+
+// Recovery can leave begin unchanged when the stable checkpoint is already at the oplog top.
+func (mongodService *MongodService) minValidFixAfterRecovery() (*minValidFix, error) {
+	ctx := mongodService.Context
+	localDatabase := mongodService.MongoClient.Database(localDB)
+
+	var marker struct {
+		ID               bson.ObjectID   `bson:"_id"`
+		Begin            *minValidOpTime `bson:"begin"`
+		DoingInitialSync bool            `bson:"doingInitialSync"`
+	}
+	err := localDatabase.Collection("replset.minvalid").FindOne(ctx, bson.M{}).Decode(&marker)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.Wrap(err, "unable to read local.replset.minvalid")
+	}
+	if marker.DoingInitialSync {
+		return nil, errors.New("mongod skipped oplog recovery because initial sync is in progress")
+	}
+	if marker.Begin == nil {
+		return nil, nil
+	}
+
+	var top minValidOpTime
+	opts := options.FindOne().SetSort(bson.D{{Key: "$natural", Value: -1}}).SetProjection(bson.M{"ts": 1, "t": 1})
+	if err := localDatabase.Collection("oplog.rs").FindOne(ctx, bson.M{}, opts).Decode(&top); err != nil {
+		return nil, errors.Wrap(err, "unable to read the last oplog entry after recovery")
+	}
+	if *marker.Begin == top {
+		return nil, nil
+	}
+	if marker.Begin.TS.After(top.TS) || marker.Begin.T > top.T {
+		return nil, errors.Errorf("local.replset.minvalid.begin %+v is ahead of the oplog top %+v", *marker.Begin, top)
+	}
+	return &minValidFix{id: marker.ID, begin: *marker.Begin, top: top}, nil
+}
+
+func (fix *minValidFix) apply(mongodService *MongodService) error {
+	collection := mongodService.MongoClient.Database(localDB).Collection("replset.minvalid")
+	result, err := collection.UpdateOne(mongodService.Context, bson.M{
+		"_id":              fix.id,
+		"begin.ts":         fix.begin.TS,
+		"begin.t":          fix.begin.T,
+		"doingInitialSync": bson.M{"$ne": true},
+	}, bson.M{"$set": bson.M{"begin": fix.top}})
+	if err != nil {
+		return errors.Wrap(err, "unable to update local.replset.minvalid.begin")
+	}
+	if result.MatchedCount != 1 {
+		return errors.New("local.replset.minvalid changed after oplog recovery")
+	}
+	tracelog.InfoLogger.Printf("Updated local.replset.minvalid.begin from %+v to %+v", fix.begin, fix.top)
+	return nil
+}
+
 func (mongodService *MongodService) FixShardIdentity(shConfig ShConfig) error {
 	ctx := mongodService.Context
 	adminDatabase := mongodService.MongoClient.Database(adminDB)

@@ -203,7 +203,7 @@ func (restoreService *RestoreService) fixSystemData(
 func (restoreService *RestoreService) recoverFromOplogAsStandalone(ctx context.Context,
 	sentinel *models.Backup, partial bool) error {
 	mongodProcess := Mongod(restoreService.minimalConfigPath).
-		WithParams(RecoverFromOplogAsStandalone, TakeUnstableCheckpointOnShutdown)
+		WithParams(RecoverFromOplogAsStandalone, StartupRecoveryForRestore, TakeUnstableCheckpointOnShutdown)
 
 	if partial {
 		mongodProcess.WithRestore()
@@ -227,6 +227,48 @@ func (restoreService *RestoreService) recoverFromOplogAsStandalone(ctx context.C
 	)
 	if err != nil {
 		return errors.Wrap(err, "unable to create mongod service")
+	}
+
+	fix, checkErr := mongodService.minValidFixAfterRecovery()
+	err = mongodService.Shutdown(ctx)
+	if err != nil {
+		return err
+	}
+
+	if err = mongodProcess.Wait(); err != nil {
+		return err
+	}
+	if checkErr != nil || fix == nil {
+		return checkErr
+	}
+	return restoreService.fixMinValid(ctx, partial, fix)
+}
+
+func (restoreService *RestoreService) fixMinValid(ctx context.Context, partial bool, fix *minValidFix) error {
+	mongodProcess := Mongod(restoreService.minimalConfigPath).
+		WithParams(DisableLogicalSessionCacheRefresh, SkipShardingConfigurationChecks)
+
+	if partial {
+		mongodProcess.WithRestore()
+	}
+
+	if _, err := mongodProcess.Start(ctx); err != nil {
+		return errors.Wrap(err, "unable to start mongod in special mode")
+	}
+	defer mongodProcess.Close()
+
+	mongodService, err := CreateMongodService(
+		ctx,
+		"wal-g restore",
+		mongodProcess.GetURI(),
+		10*time.Minute,
+	)
+	if err != nil {
+		return errors.Wrap(err, "unable to create mongod service")
+	}
+
+	if err = fix.apply(mongodService); err != nil {
+		return err
 	}
 
 	err = mongodService.Shutdown(ctx)
