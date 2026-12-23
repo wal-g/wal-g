@@ -710,7 +710,7 @@ wal-g delete retain FULL 5 --use-sentinel-time --confirm
 
 ### ``delete garbage``
 
-Deletes outdated WAL archives and backups leftover files from storage, e.g. unsuccessfully backups or partially deleted ones. Will remove all non-permanent objects before the earliest non-permanent backup. This command is useful when backups are being deleted by the `delete target` command.
+Deletes outdated WAL archives and backups leftover files from storage, e.g. unsuccessfully backups or partially deleted ones. Will remove all non-permanent objects that precede every non-permanent backup in timeline and segment order. This command is useful when backups are being deleted by the `delete target` command.
 
 If there are no non-permanent backup in storage, command won`t delete anything. To bypass this check, and delete garbage anyway, use ``--without-backup-check`` flag.
 
@@ -860,7 +860,7 @@ Change the path on all nodes of the cluster and in every job that runs WAL-G (`a
 If the old cluster was on a timeline above 1, the new backups and WAL sort before the old ones by name:
 
 - `delete retain` and `delete before` delete the new backups and WAL ([#636](https://github.com/wal-g/wal-g/issues/636)).
-- `delete garbage` deletes the new backups and WAL while backups of the old cluster remain ([#2896](https://github.com/wal-g/wal-g/issues/2896)).
+- Until the new cluster has a completed non-permanent backup, `delete garbage` can delete its WAL and the files of a backup that is still being uploaded. After that, it leaves garbage of the old cluster in place.
 - History files (`NNNNNNNN.history`) of the old cluster remain in storage and are never overwritten, so archiving, promote and standby recovery can fail.
 
 `--use-sentinel-time` fixes only `delete retain` and `delete before`.

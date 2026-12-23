@@ -531,6 +531,18 @@ func (h *DeleteHandler) BackupNamesBefore(target BackupObject, storageName strin
 	return result
 }
 
+// FirstNonPermanentBackup returns the first non-permanent backup in the handler's order,
+// or the target if no such backup precedes it.
+func (h *DeleteHandler) FirstNonPermanentBackup(target BackupObject) BackupObject {
+	first := target
+	for _, b := range h.backups {
+		if h.less(b, first) && !h.isPermanent(deletionBackupObject{b}) {
+			first = b
+		}
+	}
+	return first
+}
+
 // TODO: unit tests
 // Find all backups related to the target.
 // All delta backups with the same base backup are considered as related.

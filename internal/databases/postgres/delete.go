@@ -258,7 +258,14 @@ func (dh *DeleteHandler) HandleDeleteGarbage(ctx context.Context, args []string,
 		return err
 	}
 
-	return dh.DeleteBeforeTargetWhere(ctx, target, confirm, predicate, folderFilter)
+	// Objects are compared by name, and after pg_upgrade the new cluster starts again from timeline 1.
+	// So a newer backup can precede the oldest one, and it must be kept with everything that follows it.
+	firstBackup := dh.FirstNonPermanentBackup(target)
+	isGarbage := func(object storage.Object) bool {
+		return predicate(object) && timelineAndSegmentNoLess(object, firstBackup)
+	}
+
+	return dh.DeleteBeforeTargetWhere(ctx, target, confirm, isGarbage, folderFilter)
 }
 
 // ExtractDeleteGarbagePredicate extracts delete modifier the "delete garbage" command
