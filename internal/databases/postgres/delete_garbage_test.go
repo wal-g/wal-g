@@ -128,7 +128,25 @@ func TestDeleteGarbageKeepsBackupsOfAllTimelines(t *testing.T) {
 			},
 		},
 		{
-			// The first non-permanent backup is a delta. It limits the cleanup but is not the target of it.
+			name: "delta of a permanent backup is the oldest",
+			backups: []garbageTestBackup{
+				{name: newCluster, startTime: start, permanent: true},
+				{name: newDelta, startTime: start.Add(time.Hour), deltaBase: newCluster},
+				{name: "base_00000001000000000000000F", startTime: start.Add(2 * time.Hour)},
+			},
+			kept: []string{
+				"basebackups_005/" + newCluster + "/tar_partitions/part_001.tar.lz4",
+				"basebackups_005/" + newDelta + "/tar_partitions/part_001.tar.lz4",
+				"basebackups_005/base_00000001000000000000000F/tar_partitions/part_001.tar.lz4",
+				"wal_005/00000001000000000000000D.lz4",
+			},
+			deleted: []string{
+				"basebackups_005/" + leftover + "/tar_partitions/part_001.tar.lz4",
+				"wal_005/00000001000000000000000A.lz4",
+				"wal_005/00000001000000000000000C.lz4",
+			},
+		},
+		{
 			name: "delta of a permanent backup on a lower timeline",
 			backups: []garbageTestBackup{
 				{name: oldCluster, startTime: start},
