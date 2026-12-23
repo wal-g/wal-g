@@ -519,7 +519,7 @@ func decodeHeaders(encodedHeaders string) (map[string]string, error) {
 	if !ok {
 		headerList, ok := data.([]interface{})
 		if !ok {
-			return nil, fmt.Errorf("headers expected to be a list in YAML: %w", err)
+			return nil, fmt.Errorf("headers expected to be a mapping or list in YAML, got %T", data)
 		}
 		interfaces, err = reformHeaderListToMap(headerList)
 		if err != nil {

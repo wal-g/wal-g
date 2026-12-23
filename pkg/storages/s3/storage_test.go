@@ -102,6 +102,11 @@ func TestS3FolderRejectsMalformedAdditionalHeaders(t *testing.T) {
 	}
 }
 
+func TestDecodeHeadersRejectsScalar(t *testing.T) {
+	_, err := decodeHeaders("true")
+	require.EqualError(t, err, "headers expected to be a mapping or list in YAML, got bool")
+}
+
 func TestS3FolderResponseHeaderTimeoutDefaultIsDisabled(t *testing.T) {
 	waleS3Prefix := "s3://test-bucket/wal-g-test-folder/Sub0"
 	_, err := ConfigureStorage(t.Context(), waleS3Prefix,
