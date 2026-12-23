@@ -285,66 +285,65 @@ type minValidOpTime struct {
 	T  int64          `bson:"t"`
 }
 
-type minValidDoc struct {
-	ID             bson.ObjectID   `bson:"_id"`
-	Begin          *minValidOpTime `bson:"begin"`
-	AppliedThrough *minValidOpTime `bson:"appliedThrough"`
+type minValidFix struct {
+	id    bson.ObjectID
+	begin minValidOpTime
+	top   minValidOpTime
 }
 
-// FixMinValid points the replica set recovery start point (local.replset.minvalid)
-// at the last oplog entry. It must be called only when the data files are known to
-// contain every oplog entry up to the top of the oplog. Only the fields already
-// present in the document are updated: mongod versions differ in which of
-// "begin" and "appliedThrough" they use.
-//
-// Top-level "ts" and "t" are a legacy (pre-3.4) schema. Supported mongod versions
-// neither write nor read them, and they always write "appliedThrough", so a
-// document with neither nested field is not expected and is left untouched.
-func (mongodService *MongodService) FixMinValid() error {
+// Recovery can leave begin unchanged when the stable checkpoint is already at the oplog top.
+func (mongodService *MongodService) minValidFixAfterRecovery() (*minValidFix, error) {
 	ctx := mongodService.Context
 	localDatabase := mongodService.MongoClient.Database(localDB)
 
-	var lastOplogOpTime minValidOpTime
-	err := localDatabase.Collection("oplog.rs").FindOne(ctx, bson.M{},
-		options.FindOne().SetSort(bson.D{{Key: "$natural", Value: -1}})).Decode(&lastOplogOpTime)
+	var marker struct {
+		ID               bson.ObjectID   `bson:"_id"`
+		Begin            *minValidOpTime `bson:"begin"`
+		DoingInitialSync bool            `bson:"doingInitialSync"`
+	}
+	err := localDatabase.Collection("replset.minvalid").FindOne(ctx, bson.M{}).Decode(&marker)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		tracelog.InfoLogger.Println("Oplog is empty, nothing to fix in local.replset.minvalid")
-		return nil
-	} else if err != nil {
-		return errors.Wrap(err, "unable to read the last oplog entry")
+		return nil, nil
 	}
-
-	var minValid minValidDoc
-	err = localDatabase.Collection("replset.minvalid").FindOne(ctx, bson.M{}).Decode(&minValid)
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		tracelog.InfoLogger.Println("No document in local.replset.minvalid, nothing to fix")
-		return nil
-	} else if err != nil {
-		return errors.Wrap(err, "unable to read local.replset.minvalid")
-	}
-
-	update := bson.M{}
-	if minValid.Begin != nil {
-		update["begin"] = lastOplogOpTime
-	}
-	if minValid.AppliedThrough != nil {
-		update["appliedThrough"] = lastOplogOpTime
-	}
-	if len(update) == 0 {
-		tracelog.WarningLogger.Println("local.replset.minvalid has neither begin nor appliedThrough, nothing to fix")
-		return nil
-	}
-
-	tracelog.InfoLogger.Printf(
-		"Pointing local.replset.minvalid at the last oplog entry %s (term %d), was begin=%+v appliedThrough=%+v",
-		models.TimestampFromBson(lastOplogOpTime.TS).String(), lastOplogOpTime.T, minValid.Begin, minValid.AppliedThrough)
-
-	_, err = localDatabase.Collection("replset.minvalid").UpdateOne(ctx,
-		bson.M{"_id": minValid.ID}, bson.M{"$set": update})
 	if err != nil {
-		return errors.Wrap(err, "unable to update local.replset.minvalid")
+		return nil, errors.Wrap(err, "unable to read local.replset.minvalid")
+	}
+	if marker.DoingInitialSync {
+		return nil, errors.New("mongod skipped oplog recovery because initial sync is in progress")
+	}
+	if marker.Begin == nil {
+		return nil, nil
 	}
 
+	var top minValidOpTime
+	opts := options.FindOne().SetSort(bson.D{{Key: "$natural", Value: -1}}).SetProjection(bson.M{"ts": 1, "t": 1})
+	if err := localDatabase.Collection("oplog.rs").FindOne(ctx, bson.M{}, opts).Decode(&top); err != nil {
+		return nil, errors.Wrap(err, "unable to read the last oplog entry after recovery")
+	}
+	if *marker.Begin == top {
+		return nil, nil
+	}
+	if marker.Begin.TS.After(top.TS) || marker.Begin.T > top.T {
+		return nil, errors.Errorf("local.replset.minvalid.begin %+v is ahead of the oplog top %+v", *marker.Begin, top)
+	}
+	return &minValidFix{id: marker.ID, begin: *marker.Begin, top: top}, nil
+}
+
+func (fix *minValidFix) apply(mongodService *MongodService) error {
+	collection := mongodService.MongoClient.Database(localDB).Collection("replset.minvalid")
+	result, err := collection.UpdateOne(mongodService.Context, bson.M{
+		"_id":              fix.id,
+		"begin.ts":         fix.begin.TS,
+		"begin.t":          fix.begin.T,
+		"doingInitialSync": bson.M{"$ne": true},
+	}, bson.M{"$set": bson.M{"begin": fix.top}})
+	if err != nil {
+		return errors.Wrap(err, "unable to update local.replset.minvalid.begin")
+	}
+	if result.MatchedCount != 1 {
+		return errors.New("local.replset.minvalid changed after oplog recovery")
+	}
+	tracelog.InfoLogger.Printf("Updated local.replset.minvalid.begin from %+v to %+v", fix.begin, fix.top)
 	return nil
 }
 
