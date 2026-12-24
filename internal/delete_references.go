@@ -177,10 +177,16 @@ func (r *DeletionReferences) merge(runs []*deletionTempFile) (*deletionTempFile,
 		}
 		heap.Push(h, run)
 	}
+	var last [deletionReferenceSize]byte
+	hasLast := false
 	for h.Len() > 0 {
 		run := heap.Pop(h).(referenceRun)
-		if _, err := w.Write(run.hash[:]); err != nil {
-			return nil, err
+		if !hasLast || run.hash != last {
+			last = run.hash
+			hasLast = true
+			if _, err := w.Write(last[:]); err != nil {
+				return nil, err
+			}
 		}
 		_, err := io.ReadFull(run.reader, run.hash[:])
 		if errors.Is(err, io.EOF) {

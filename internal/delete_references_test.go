@@ -20,10 +20,13 @@ func TestDeletionReferencesMergesRuns(t *testing.T) {
 	t.Setenv("TMP", dir)
 	t.Setenv("TEMP", dir)
 	// The input and initial runs fit exactly. Merging must first release the input.
-	t.Setenv(conf.DeleteTempFileLimit, fmt.Sprint(2*40001*sha256.Size))
+	t.Setenv(conf.DeleteTempFileLimit, fmt.Sprint(2*40003*sha256.Size))
 	refs, err := internal.NewDeletionReferences()
 	require.NoError(t, err)
 	defer refs.Close()
+	// "80000" repeats within the first run, "0" repeats in the second run.
+	require.NoError(t, refs.Add("80000"))
+	require.NoError(t, refs.Add("0"))
 	for i := 40000; i >= 0; i-- {
 		require.NoError(t, refs.Add(fmt.Sprint(i*2)))
 	}
