@@ -109,6 +109,17 @@ You can restore database with new name (create copy of database) using flag `-f`
 By default it will restore all non-system databases found in backup.
 
 
+### ``log-restore``
+
+```bash
+wal-g log-restore --since backup_name --until 2006-01-02T15:04:05+07:00
+```
+
+Restores transaction logs up to the `--until` moment (RFC3339, any offset; now by default).
+The moment is converted to the local time of the server which made each log backup, so the servers may be in different time zones.
+Before SQL Server 2022 that server's UTC offset is derived from the log backup's start time and name,
+so keep the clocks of SQL Server and the `wal-g` host in sync.
+
 ### ``backup-list``
 
 ```bash

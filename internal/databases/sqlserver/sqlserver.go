@@ -387,7 +387,7 @@ func getLogsSinceBackup(ctx context.Context, folder storage.Folder, backupName s
 		return nil, fmt.Errorf("unexpected backup name: %s", backupName)
 	}
 	startTS := backupName[len(utility.BackupNamePrefix):]
-	endTS := stopAt.Format(utility.BackupTimeFormat)
+	endTS := stopAt.UTC().Format(utility.BackupTimeFormat)
 	_, logBackups, err := folder.GetSubFolder(utility.WalPath).ListFolder(ctx)
 	if err != nil {
 		return nil, err
@@ -411,6 +411,31 @@ func getLogsSinceBackup(ctx context.Context, folder storage.Folder, backupName s
 	}
 
 	return logNames, nil
+}
+
+// backupUTCOffset returns the UTC offset of the server which made the log backup, when it made it.
+func backupUTCOffset(header *BackupProperties, logBackupName string) (time.Duration, error) {
+	const quarter = 15 * time.Minute
+	const unknownTimeZone = 127
+	if header.TimeZone.Valid && header.TimeZone.Int64 != unknownTimeZone {
+		return time.Duration(header.TimeZone.Int64) * quarter, nil
+	}
+	// before SQL Server 2022 the header has no TimeZone: compare its local start time with the UTC time in the name
+	named, err := time.Parse(utility.BackupTimeFormat, strings.TrimPrefix(logBackupName, LogNamePrefix))
+	if err != nil {
+		return 0, fmt.Errorf("unexpected log backup name %s: %w", logBackupName, err)
+	}
+	// the backup starts after it is named, and the two clocks can differ a little
+	quarters := math.Floor(float64(header.BackupStartDate.Sub(named)+time.Minute) / float64(quarter))
+	offset := time.Duration(quarters) * quarter
+	tracelog.InfoLogger.Printf("no TimeZone in the header of %s, using UTC offset %s", logBackupName, offset)
+	return offset, nil
+}
+
+// toServerTime returns the server's wall clock at the instant t, labeled as UTC,
+// which is how the driver returns the server's datetime values.
+func toServerTime(t time.Time, offset time.Duration) time.Time {
+	return t.UTC().Add(offset)
 }
 
 func runParallel(f func(int) error, cnt int, concurrency int) error {
@@ -488,6 +513,7 @@ type BackupProperties struct {
 	IsSnapshot        bool
 	IsReadOnly        bool
 	IsSingleUser      bool
+	TimeZone          sql.NullInt64 // in quarters of an hour, only in the header since SQL Server 2022
 	BackupURL         string
 	BackupFile        string
 }
@@ -540,6 +566,7 @@ func GetBackupProperties(ctx context.Context,
 			"IsSnapshot":        &dbf.IsSnapshot,
 			"IsReadOnly":        &dbf.IsReadOnly,
 			"IsSingleUser":      &dbf.IsSingleUser,
+			"TimeZone":          &dbf.TimeZone,
 		})
 		if err != nil {
 			return nil, err

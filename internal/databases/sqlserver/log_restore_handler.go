@@ -69,20 +69,19 @@ func HandleLogRestore(ctx context.Context, backupName string, untilTS string, db
 					logBackupName, fromname)
 				continue
 			}
-			if prevBackupFinishdate.Before(stopAt) {
-				CurrentBackupFinishdate, err := restoreSingleLog(ctx,
-					db,
-					folder,
-					logBackupName,
-					dbname,
-					fromname,
-					stopAt,
-					prevBackupFinishdate)
-				if err != nil {
-					return err
-				}
-				prevBackupFinishdate = CurrentBackupFinishdate
-			} else {
+			CurrentBackupFinishdate, done, err := restoreSingleLog(ctx,
+				db,
+				folder,
+				logBackupName,
+				dbname,
+				fromname,
+				stopAt,
+				prevBackupFinishdate)
+			if err != nil {
+				return err
+			}
+			prevBackupFinishdate = CurrentBackupFinishdate
+			if done {
 				break
 			}
 		}
@@ -104,30 +103,37 @@ func restoreSingleLog(ctx context.Context,
 	fromname string,
 	stopAt time.Time,
 	prevBackupFinishDate time.Time,
-) (time.Time, error) {
+) (finishDate time.Time, done bool, err error) {
 	baseURL := getLogBackupURL(logBackupName, fromname)
 	basePath := getLogBackupPath(logBackupName, fromname)
 	blobs, err := listBackupBlobs(ctx, folder.GetSubFolder(basePath))
 	if err != nil {
-		return prevBackupFinishDate, err
+		return prevBackupFinishDate, false, err
 	}
 	urls := buildRestoreUrls(baseURL, blobs)
 
 	logBackupFileProperties, err := GetBackupProperties(ctx, db, folder, true, logBackupName, fromname)
 	if err != nil {
-		return prevBackupFinishDate, err
+		return prevBackupFinishDate, false, err
 	}
+	// SQL Server reads STOPAT and reports backup dates in the local time of the server which made the backup
+	offset, err := backupUTCOffset(logBackupFileProperties[0], logBackupName)
+	if err != nil {
+		return prevBackupFinishDate, false, err
+	}
+	stopAt = toServerTime(stopAt, offset)
 	applied, err := IsLogAlreadyApplied(ctx, db, dbname, logBackupFileProperties[0])
 	if err != nil {
-		return prevBackupFinishDate, err
+		return prevBackupFinishDate, false, err
 	}
 	if applied {
 		tracelog.InfoLogger.Printf("Skipping %s, log had already been applied", urls)
-		return logBackupFileProperties[0].BackupFinishDate, err
+		finishDate = logBackupFileProperties[0].BackupFinishDate
+		return finishDate, !finishDate.Before(stopAt), err
 	}
 	if !prevBackupFinishDate.Before(stopAt) {
 		tracelog.InfoLogger.Printf("Log Restore operation is inapplicable. STOPAT point left behind.")
-		return prevBackupFinishDate, err
+		return prevBackupFinishDate, true, err
 	}
 	var sql string
 	if logBackupFileProperties[0].BackupFinishDate.Before(stopAt) {
@@ -145,5 +151,6 @@ func restoreSingleLog(ctx context.Context,
 	} else {
 		tracelog.InfoLogger.Printf("database [%s] log restore succefully finished", dbname)
 	}
-	return logBackupFileProperties[0].BackupFinishDate, err
+	finishDate = logBackupFileProperties[0].BackupFinishDate
+	return finishDate, !finishDate.Before(stopAt), err
 }
