@@ -77,12 +77,6 @@ Removing a sentinel also does not protect a restore that has already read it.
   The shared PostgreSQL page-header check accepts that layout for LSN scans and checksum verification.
   See `docker/gp_tests/scripts/tests/heap_only_delta_test.sh` for the segment manifests and restore checks.
 
-- Deletion stages can be replayed after a dry run.
-  Keep them until `DeletionPlan.Close`, but remove reference sort inputs after
-  their replacement is complete and all readers have closed.
-  Use `newDeletionTempFile` for both so parallel segments share the same byte limit.
-  See `TestDeletionReferencesMergesRuns` and `TestDeleteTempLimitStopsBeforeStorageWrites`.
-
 ## Storage and failure semantics
 
 - Preserve the selected destination and its prefix through wrappers. A guarantee

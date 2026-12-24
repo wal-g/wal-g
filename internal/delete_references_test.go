@@ -1,6 +1,7 @@
 package internal_test
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"strings"
@@ -19,7 +20,7 @@ func TestDeletionReferencesMergesRuns(t *testing.T) {
 	t.Setenv("TMP", dir)
 	t.Setenv("TEMP", dir)
 	// The input and initial runs fit exactly. Merging must first release the input.
-	t.Setenv(conf.DeleteTempFileLimit, fmt.Sprint(2*40001*40))
+	t.Setenv(conf.DeleteTempFileLimit, fmt.Sprint(2*40001*sha256.Size))
 	refs, err := internal.NewDeletionReferences()
 	require.NoError(t, err)
 	defer refs.Close()
@@ -30,6 +31,9 @@ func TestDeletionReferencesMergesRuns(t *testing.T) {
 	files, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Len(t, files, 1, "only the searchable index should remain")
+	index, err := files[0].Info()
+	require.NoError(t, err)
+	require.EqualValues(t, 40001*sha256.Size, index.Size())
 	for _, i := range []int{0, 2, 1310, 65536, 80000} {
 		exists, err := refs.Contains(fmt.Sprint(i))
 		require.NoError(t, err)
@@ -50,26 +54,8 @@ func TestDeletionManifestRejectsUnknownReferences(t *testing.T) {
 	}
 }
 
-func TestDeletionReferencesUniqueAccounting(t *testing.T) {
-	previous, err := internal.NewDeletionReferences()
-	require.NoError(t, err)
-	defer previous.Close()
-	require.NoError(t, previous.Add("old"))
-	require.NoError(t, previous.Seal())
-	current, err := internal.NewDeletionReferences()
-	require.NoError(t, err)
-	defer current.Close()
-	require.NoError(t, current.AddSized("old", 10))
-	require.NoError(t, current.AddSized("new", 20))
-	require.NoError(t, current.AddSized("new", 20))
-	require.NoError(t, current.Seal())
-	size, err := current.SumNotIn(previous)
-	require.NoError(t, err)
-	require.EqualValues(t, 20, size)
-}
-
 func TestDeletionTempLimitSharedByPlansAndReferences(t *testing.T) {
-	t.Setenv(conf.DeleteTempFileLimit, "200")
+	t.Setenv(conf.DeleteTempFileLimit, fmt.Sprint(5*sha256.Size))
 	plan := &internal.DeletionPlan{}
 	defer plan.Close()
 	stage, err := plan.NewStage("test", nil)
@@ -89,7 +75,7 @@ func TestDeletionTempLimitSharedByPlansAndReferences(t *testing.T) {
 }
 
 func TestDeletionTempLimitConcurrentWriters(t *testing.T) {
-	t.Setenv(conf.DeleteTempFileLimit, "40")
+	t.Setenv(conf.DeleteTempFileLimit, fmt.Sprint(sha256.Size))
 	writers := make([]*internal.DeletionReferences, 8)
 	for i := range writers {
 		refs, err := internal.NewDeletionReferences()
@@ -118,7 +104,7 @@ func TestDeletionTempLimitConcurrentWriters(t *testing.T) {
 }
 
 func TestDeletionTempLimitSortFailure(t *testing.T) {
-	t.Setenv(conf.DeleteTempFileLimit, "79")
+	t.Setenv(conf.DeleteTempFileLimit, fmt.Sprint(2*sha256.Size-1))
 	for range 2 {
 		refs, err := internal.NewDeletionReferences()
 		require.NoError(t, err)

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"container/heap"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -15,9 +14,7 @@ import (
 	"sort"
 )
 
-const deletionReferenceSize = sha256.Size + 8
-
-var ErrConflictingReferenceSize = errors.New("conflicting sizes for a shared object")
+const deletionReferenceSize = sha256.Size
 
 type DeletionReferences struct {
 	files         []*deletionTempFile
@@ -46,20 +43,12 @@ func (r *DeletionReferences) Close() {
 	}
 }
 
-func (r *DeletionReferences) Add(key string) error { return r.AddSized(key, 0) }
-
-func (r *DeletionReferences) AddSized(key string, size int64) error {
+func (r *DeletionReferences) Add(key string) error {
 	if r.sorted != nil {
 		return fmt.Errorf("reference set is sealed")
 	}
-	if size < 0 {
-		return fmt.Errorf("negative reference size")
-	}
 	hash := sha256.Sum256([]byte(key))
-	var record [deletionReferenceSize]byte
-	copy(record[:], hash[:])
-	binary.BigEndian.PutUint64(record[sha256.Size:], uint64(size))
-	_, err := r.input.Write(record[:])
+	_, err := r.input.Write(hash[:])
 	return err
 }
 
@@ -212,10 +201,7 @@ func (r *DeletionReferences) merge(runs []*deletionTempFile) (*deletionTempFile,
 }
 
 func (r *DeletionReferences) Contains(key string) (bool, error) {
-	hash := sha256.Sum256([]byte(key))
-	return r.containsHash(hash[:])
-}
-func (r *DeletionReferences) containsHash(wanted []byte) (bool, error) {
+	wanted := sha256.Sum256([]byte(key))
 	if r.sorted == nil {
 		return false, fmt.Errorf("reference set is not sealed")
 	}
@@ -226,7 +212,7 @@ func (r *DeletionReferences) containsHash(wanted []byte) (bool, error) {
 		if _, err := r.sorted.ReadAt(current[:], mid*deletionReferenceSize); err != nil {
 			return false, err
 		}
-		cmp := bytes.Compare(current[:], wanted)
+		cmp := bytes.Compare(current[:], wanted[:])
 		if cmp == 0 {
 			return true, nil
 		}
@@ -237,49 +223,6 @@ func (r *DeletionReferences) containsHash(wanted []byte) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-func (r *DeletionReferences) SumNotIn(previous *DeletionReferences) (int64, error) {
-	if r.sorted == nil {
-		return 0, fmt.Errorf("reference set is not sealed")
-	}
-	if _, err := r.sorted.Seek(0, io.SeekStart); err != nil {
-		return 0, err
-	}
-	reader := bufio.NewReader(r.sorted)
-	var last, current [deletionReferenceSize]byte
-	var sum int64
-	hasLast := false
-	for {
-		_, err := io.ReadFull(reader, current[:])
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return 0, err
-		}
-		if hasLast && bytes.Equal(last[:sha256.Size], current[:sha256.Size]) {
-			if !bytes.Equal(last[:], current[:]) {
-				return 0, ErrConflictingReferenceSize
-			}
-			continue
-		}
-		last = current
-		hasLast = true
-		seen, err := previous.containsHash(current[:sha256.Size])
-		if err != nil {
-			return 0, err
-		}
-		if seen {
-			continue
-		}
-		size := int64(binary.BigEndian.Uint64(current[sha256.Size:]))
-		if size < 0 || sum > int64(^uint64(0)>>1)-size {
-			return 0, fmt.Errorf("shared size overflow")
-		}
-		sum += size
-	}
-	return sum, nil
 }
 
 func WalkDeletionManifest(reader io.Reader, visit func(string, int64) error, sizeField string) (problem, operational error) {

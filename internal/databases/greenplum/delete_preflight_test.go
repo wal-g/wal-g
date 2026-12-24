@@ -165,7 +165,7 @@ func TestDeleteTempLimitStopsBeforeStorageWrites(t *testing.T) {
 	t.Setenv("TMPDIR", dir)
 	t.Setenv("TMP", dir)
 	t.Setenv("TEMP", dir)
-	t.Setenv(conf.DeleteTempFileLimit, "39")
+	t.Setenv(conf.DeleteTempFileLimit, "31")
 	root := preflightClusterFixture(t)
 	base := root.GetSubFolder(FormatSegmentStoragePrefix(1)).GetSubFolder(utility.BaseBackupPath)
 	manifest := strings.NewReader(`{"Files":{"a":{"StoragePath":"live"}}}`)

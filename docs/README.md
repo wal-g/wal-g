@@ -253,22 +253,6 @@ If `FIND_FULL` is specified, WAL-G will calculate minimum backup needed to keep 
 
 (Only in Postgres & MySQL) By default, if delta backup is provided as the target, WAL-G will also delete all the dependant delta backups. If `FIND_FULL` is specified, WAL-G will delete all backups with the same base backup as the target.
 
-#### Temporary files for deletion
-
-Greenplum shared-file cleanup and recovery deletion (`delete target --allow-broken`)
-can write temporary deletion plans and reference indexes, including during dry runs.
-On Unix, set `TMPDIR` to an existing writable directory to move these files.
-
-`WALG_DELETE_TEMP_FILE_LIMIT` limits the combined size in bytes of live
-`wal-g-delete-*` and `wal-g-references-*` files in one WAL-G process.
-Omit it or set it to `0` for unlimited space.
-For example, `WALG_DELETE_TEMP_FILE_LIMIT=1073741824` allows 1 GiB.
-The limit counts file contents and excludes filesystem overhead and files from other processes.
-Allow space for both the inputs and the output of a sort or merge.
-WAL-G removes consumed inputs after each successful step.
-If a write would exceed the limit, planning fails before that write.
-Increase the limit or free space by reducing segment concurrency before retrying.
-
 ### Examples
 
 ``everything`` all backups will be deleted (if there are no permanent backups)

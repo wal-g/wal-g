@@ -284,8 +284,7 @@ wal-g backup-fetch LATEST --in-place --config=/path/to/config.yaml
 #### Delete concurrency
 During the delete execution, WAL-G can process segments in parallel mode. To control, how many segments will be processed simultaneously, use the `WALG_GP_DELETE_CONCURRENCY` setting. The default value is `1`.
 
-All parallel segments share the same [temporary file limit](README.md#temporary-files-for-deletion)
-(`WALG_DELETE_TEMP_FILE_LIMIT`).
+All parallel segments share the same temporary file limit (`WALG_DELETE_TEMP_FILE_LIMIT`).
 Reducing concurrency can lower peak space usage while sorting AO and PAX references.
 Prepared deletion plans remain on disk until the operation finishes.
 
