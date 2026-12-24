@@ -74,6 +74,39 @@ func TestS3FolderCreatesWithAdditionalHeadersYAML(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestS3FolderRejectsMalformedAdditionalHeaders(t *testing.T) {
+	waleS3Prefix := "s3://test-bucket/wal-g-test-folder/Sub0"
+	tests := []struct {
+		name    string
+		headers string
+	}{
+		{name: "bool value", headers: "X-Custom-Header: true"},
+		{name: "int value", headers: "X-Custom-Header: 123"},
+		{name: "empty value", headers: "X-Custom-Header:"},
+		{name: "list of strings", headers: "- a"},
+		{name: "empty list item", headers: "-"},
+		{name: "int value in list", headers: "- X-Custom-Header: 123"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ConfigureStorage(t.Context(), waleS3Prefix,
+				map[string]string{
+					endpointSetting:                 "HTTP://s3.kek.lol.net/",
+					skipValidationSetting:           "true",
+					uploadConcurrencySetting:        "1",
+					requestAdditionalHeadersSetting: tt.headers,
+				})
+
+			assert.ErrorContains(t, err, "decode additional headers for S3 requests")
+		})
+	}
+}
+
+func TestDecodeHeadersRejectsScalar(t *testing.T) {
+	_, err := decodeHeaders("true")
+	require.EqualError(t, err, "headers expected to be a mapping or list in YAML, got bool")
+}
+
 func TestS3FolderResponseHeaderTimeoutDefaultIsDisabled(t *testing.T) {
 	waleS3Prefix := "s3://test-bucket/wal-g-test-folder/Sub0"
 	_, err := ConfigureStorage(t.Context(), waleS3Prefix,
