@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"time"
@@ -139,7 +140,7 @@ func copyPrefetchedFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	_, err = utility.FastCopy(out, in)
+	_, err = io.Copy(out, in)
 	if closeErr := out.Close(); err == nil {
 		err = closeErr
 	}
