@@ -51,7 +51,7 @@ func (folder *DiskDataFolder) CleanFolder() error {
 func (folder *DiskDataFolder) FileExists(filename string) bool {
 	filePath := filepath.Join(folder.Path, filename)
 	_, err := os.Stat(filePath)
-	return !os.IsNotExist(err)
+	return err == nil
 }
 
 func (folder *DiskDataFolder) CreateFile(filename string) error {
