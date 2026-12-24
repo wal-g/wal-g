@@ -27,13 +27,30 @@ func TestDeletionReferencesEmptyIndexIsSilent(t *testing.T) {
 	require.NotContains(t, log.String(), "Deletion reference index:")
 }
 
+func TestDeletionReferencesDeduplicateSingleRun(t *testing.T) {
+	// The input and two distinct hashes fit exactly. A single run skips merge.
+	t.Setenv(conf.DeleteTempFileLimit, fmt.Sprint((3+2)*sha256.Size))
+	refs, err := internal.NewDeletionReferences()
+	require.NoError(t, err)
+	defer refs.Close()
+	for _, key := range []string{"shared", "other", "shared"} {
+		require.NoError(t, refs.Add(key))
+	}
+	require.NoError(t, refs.Seal())
+	for _, key := range []string{"shared", "other"} {
+		found, err := refs.Contains(key)
+		require.NoError(t, err)
+		require.True(t, found, key)
+	}
+}
+
 func TestDeletionReferencesMergesRuns(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
 	t.Setenv("TMP", dir)
 	t.Setenv("TEMP", dir)
-	// The input and initial runs fit exactly. Merging must first release the input.
-	t.Setenv(conf.DeleteTempFileLimit, fmt.Sprint(2*40003*sha256.Size))
+	// One duplicate is removed before writing the first run, another during merge.
+	t.Setenv(conf.DeleteTempFileLimit, fmt.Sprint((40003+40002)*sha256.Size))
 	refs, err := internal.NewDeletionReferences()
 	require.NoError(t, err)
 	defer refs.Close()

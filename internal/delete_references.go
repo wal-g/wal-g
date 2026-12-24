@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 
 	"github.com/wal-g/tracelog"
@@ -120,6 +121,7 @@ func (r *DeletionReferences) sortRuns() ([]*deletionTempFile, error) {
 			copy(items[i][:], buffer[i*deletionReferenceSize:(i+1)*deletionReferenceSize])
 		}
 		sort.Slice(items, func(i, j int) bool { return bytes.Compare(items[i][:], items[j][:]) < 0 })
+		items = slices.Compact(items)
 		file, err := r.newFile()
 		if err != nil {
 			return nil, err
