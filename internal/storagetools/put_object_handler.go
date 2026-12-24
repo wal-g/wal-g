@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	"path"
 
 	"github.com/wal-g/wal-g/internal"
 	"github.com/wal-g/wal-g/internal/compression"
@@ -25,12 +25,12 @@ func HandlePutObject(
 		return fmt.Errorf("check file overwrite: %v", err)
 	}
 
-	storageFolderPath := utility.SanitizePath(filepath.Dir(dstPath))
+	storageFolderPath := utility.SanitizePath(path.Dir(dstPath))
 	if storageFolderPath != "" && storageFolderPath != "." {
 		uploader.ChangeDirectory(storageFolderPath)
 	}
 
-	fileName := utility.SanitizePath(filepath.Base(dstPath))
+	fileName := utility.SanitizePath(path.Base(dstPath))
 	err = uploadFile(ctx, fileName, source, uploader, encrypt, compress)
 	if err != nil {
 		return fmt.Errorf("upload: %v", err)
