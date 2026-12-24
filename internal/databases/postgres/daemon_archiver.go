@@ -50,6 +50,17 @@ type daemonArchiver struct {
 	anchor                        string
 	jobs                          map[string]*daemonArchiveJob
 	retryAfter                    map[string]time.Time
+	// uploadedHere holds the regular WALs that storage accepted during this
+	// daemon's lifetime and that PostgreSQL has not yet been told about. An ASM
+	// marker for any other WAL was left by an earlier process, or by something
+	// else entirely, and is checked against storage before PostgreSQL is told
+	// the WAL is archived: PostgreSQL may recycle the segment once it hears so.
+	uploadedHere map[string]struct{}
+	walInStorage func(ctx context.Context, uploader *WalUploader, filename string) (bool, error)
+}
+
+func walInStorage(ctx context.Context, uploader *WalUploader, filename string) (bool, error) {
+	return internal.StorageFileExists(ctx, internal.NewFolderReader(uploader.Folder()), filepath.Base(filename))
 }
 
 func configureDaemonArchiver(ctx context.Context, st *multistorage.Storage) (*daemonArchiver, error) {
@@ -98,6 +109,7 @@ func newDaemonArchiver(ctx context.Context, concurrency, window int, timeout tim
 		readyRename:      viper.GetBool(conf.PgReadyRename),
 		foreground:       make(chan struct{}, 1), wake: make(chan struct{}, 1), stopped: make(chan struct{}),
 		jobs: make(map[string]*daemonArchiveJob), retryAfter: make(map[string]time.Time),
+		uploadedHere: make(map[string]struct{}), walInStorage: walInStorage,
 	}
 	if concurrency < 2 {
 		a.window = 0
@@ -160,6 +172,7 @@ func (a *daemonArchiver) Push(ctx context.Context, filename string) error {
 		if err := a.manager.UnmarkWalFile(filename); err != nil && !os.IsNotExist(err) {
 			tracelog.ErrorLogger.Printf("unmark wal-g status for %s: %v", filename, err)
 		}
+		a.forgetUploadedThrough(filename)
 	}
 	statistics.WriteS3UploadTimeMetric(time.Since(started))
 	return nil // No wait for unrelated speculative uploads.
@@ -242,7 +255,13 @@ func (a *daemonArchiver) upload(ctx context.Context, filename string, job *daemo
 	job.uploader = uploader
 	regularWAL := isWalFilename(filepath.Base(filename))
 	if regularWAL && a.manager.IsWalAlreadyUploaded(filename) {
-		return nil
+		confirmed, err := a.markerConfirmed(ctx, uploader, filename)
+		if err != nil {
+			return err
+		}
+		if confirmed {
+			return nil
+		}
 	}
 	if err := uploadWALFile(ctx, uploader, filename,
 		a.preventOverwrite || strings.HasSuffix(filename, ".history")); err != nil {
@@ -253,6 +272,7 @@ func (a *daemonArchiver) upload(ctx context.Context, filename string, job *daemo
 	if !regularWAL {
 		return nil
 	}
+	a.rememberUploaded(filename)
 	if err := a.manager.MarkWalUploaded(filename); err != nil {
 		job.markFailed = true // Avoid a tight re-upload loop if the ASM disk is full.
 		tracelog.ErrorLogger.Printf("Error marking WAL %s as uploaded: %v", filename, err)
@@ -260,6 +280,53 @@ func (a *daemonArchiver) upload(ctx context.Context, filename string, job *daemo
 		tracelog.ErrorLogger.PrintOnError(uploader.PGArchiveStatusManager.RenameReady(filepath.Base(filename)))
 	}
 	return nil
+}
+
+// markerConfirmed reports whether an ASM marker for filename can be trusted.
+// It can when this daemon uploaded the WAL itself. Otherwise the WAL must be
+// in storage; when it is not, the stale marker is removed so that the caller
+// uploads the WAL again.
+func (a *daemonArchiver) markerConfirmed(ctx context.Context, uploader *WalUploader, filename string) (bool, error) {
+	a.mu.Lock()
+	_, here := a.uploadedHere[filename]
+	a.mu.Unlock()
+	if here {
+		return true, nil
+	}
+	exists, err := a.walInStorage(ctx, uploader, filename)
+	if err != nil {
+		return false, fmt.Errorf("confirm %s is in storage: %w", filepath.Base(filename), err)
+	}
+	if exists {
+		a.rememberUploaded(filename)
+		return true, nil
+	}
+	tracelog.WarningLogger.Printf("WAL %s is marked as uploaded but is not in storage, uploading it again\n",
+		filepath.Base(filename))
+	if err := a.manager.UnmarkWalFile(filename); err != nil && !os.IsNotExist(err) {
+		tracelog.ErrorLogger.Printf("unmark wal-g status for %s: %v", filename, err)
+	}
+	return false, nil
+}
+
+func (a *daemonArchiver) rememberUploaded(filename string) {
+	a.mu.Lock()
+	a.uploadedHere[filename] = struct{}{}
+	a.mu.Unlock()
+}
+
+// forgetUploadedThrough drops filename and every earlier WAL of its directory
+// once PostgreSQL has been told filename is archived: PostgreSQL archives in
+// order, so it will not ask about them again, and the set stays bounded.
+func (a *daemonArchiver) forgetUploadedThrough(filename string) {
+	dir := filepath.Dir(filename)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for name := range a.uploadedHere {
+		if name <= filename && filepath.Dir(name) == dir {
+			delete(a.uploadedHere, name)
+		}
+	}
 }
 
 func (a *daemonArchiver) scan() {

@@ -93,6 +93,7 @@ func archiveTestManualArchiver(t *testing.T, concurrency, window int, manager as
 		readyRename:      viper.GetBool(conf.PgReadyRename),
 		foreground:       make(chan struct{}, 1), wake: make(chan struct{}, 1), stopped: make(chan struct{}),
 		jobs: make(map[string]*daemonArchiveJob), retryAfter: make(map[string]time.Time),
+		uploadedHere: make(map[string]struct{}), walInStorage: walInStorage,
 	}
 	if concurrency < 2 {
 		a.window = 0
@@ -350,6 +351,7 @@ func TestDaemonArchiverPersistentMarkersAndPartial(t *testing.T) {
 	a.Close() // simulate daemon restart after upload, before acknowledgement
 	a = newDaemonArchiver(t.Context(), 1, 0, time.Minute, manager, factory)
 	defer a.Close()
+	a.walInStorage = archiveTestInStorage(true, nil, nil) // the earlier process's upload is in storage
 	archiveTestPush(t, a, files[0])
 	require.EqualValues(t, 1, calls.Load())
 	require.False(t, manager.IsWalAlreadyUploaded(files[0]))
@@ -367,6 +369,112 @@ func TestDaemonArchiverPersistentMarkersAndPartial(t *testing.T) {
 	archiveTestPush(t, a, partial)
 	require.Equal(t, before+1, calls.Load())
 	require.True(t, manager.IsWalAlreadyUploaded(files[0]))
+}
+
+func archiveTestInStorage(exists bool, err error, calls *atomic.Int32) func(context.Context, *WalUploader, string) (bool, error) {
+	return func(context.Context, *WalUploader, string) (bool, error) {
+		if calls != nil {
+			calls.Add(1)
+		}
+		return exists, err
+	}
+}
+
+// A marker this daemon did not write is not proof that storage holds the WAL:
+// it may have been left by an earlier process whose upload never landed.
+// Acknowledging it would let PostgreSQL recycle a segment the archive lacks.
+func TestDaemonArchiverReuploadsMarkedWalMissingFromStorage(t *testing.T) {
+	archiveTestConfig(t)
+	files := archiveTestFiles(t, 1)
+	folder, err := fsutil.NewDiskDataFolder(t.TempDir())
+	require.NoError(t, err)
+	manager := asm.NewDataFolderASM(folder)
+	require.NoError(t, manager.MarkWalUploaded(files[0])) // left behind by an earlier daemon
+	var uploads, checks atomic.Int32
+	a := newDaemonArchiver(t.Context(), 1, 0, time.Minute, manager,
+		archiveTestFactory(func(context.Context, ioextensions.NamedReader) error { uploads.Add(1); return nil }))
+	defer a.Close()
+	a.walInStorage = archiveTestInStorage(false, nil, &checks)
+	archiveTestPush(t, a, files[0])
+	require.EqualValues(t, 1, checks.Load())
+	require.EqualValues(t, 1, uploads.Load(), "a WAL missing from storage must be uploaded before it is acknowledged")
+	require.False(t, manager.IsWalAlreadyUploaded(files[0]))
+}
+
+// When storage cannot be asked, the WAL is neither acknowledged nor uploaded:
+// PostgreSQL keeps the segment and retries archive_command.
+func TestDaemonArchiverStorageCheckFailureDoesNotAcknowledge(t *testing.T) {
+	archiveTestConfig(t)
+	files := archiveTestFiles(t, 1)
+	manager := asm.NewFakeASM()
+	require.NoError(t, manager.MarkWalUploaded(files[0]))
+	var uploads atomic.Int32
+	a := newDaemonArchiver(t.Context(), 1, 0, time.Minute, manager,
+		archiveTestFactory(func(context.Context, ioextensions.NamedReader) error { uploads.Add(1); return nil }))
+	defer a.Close()
+	want := errors.New("storage unreachable")
+	a.walInStorage = archiveTestInStorage(false, want, nil)
+	require.ErrorIs(t, a.Push(t.Context(), files[0]), want)
+	require.Zero(t, uploads.Load())
+	require.True(t, manager.IsWalAlreadyUploaded(files[0]), "keep the marker until storage can be asked")
+}
+
+// A WAL this daemon uploaded is acknowledged from its own record, without
+// asking storage again, so the check costs nothing on the common path.
+func TestDaemonArchiverTrustsOwnUploadsWithoutStorageCheck(t *testing.T) {
+	archiveTestConfig(t)
+	files := archiveTestFiles(t, 3)
+	manager := asm.NewFakeASM()
+	var checks atomic.Int32
+	a := newDaemonArchiver(t.Context(), 2, 2, time.Minute, manager,
+		archiveTestFactory(func(_ context.Context, file ioextensions.NamedReader) error {
+			_, err := io.Copy(io.Discard, file)
+			return err
+		}))
+	defer a.Close()
+	a.walInStorage = archiveTestInStorage(false, nil, &checks)
+	archiveTestPush(t, a, files[0])
+	require.Eventually(t, func() bool { return manager.IsWalAlreadyUploaded(files[2]) }, 3*time.Second, time.Millisecond)
+	archiveTestPush(t, a, files[1])
+	archiveTestPush(t, a, files[2])
+	require.Zero(t, checks.Load())
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	require.Empty(t, a.uploadedHere, "acknowledged WALs are forgotten")
+}
+
+// The same scenario against real storage: the earlier daemon's marker
+// survives, its upload does not, and the WAL must reach storage before
+// PostgreSQL is told it is archived.
+func TestDaemonArchiverStaleMarkerAgainstStorage(t *testing.T) {
+	archiveTestConfig(t)
+	files := archiveTestFiles(t, 1)
+	for key, value := range map[string]any{
+		conf.PgDataSetting: t.TempDir(), conf.CompressionMethodSetting: "none", conf.UseWalDeltaSetting: false,
+	} {
+		old := viper.Get(key)
+		viper.Set(key, value)
+		t.Cleanup(func() { viper.Set(key, old) })
+	}
+	st := memory.NewFolder("", memory.NewKVS())
+	root := multistorage.NewFolder(map[string]storage.Folder{"primary": st}, &archiveTestStorageSelector{})
+	manager := asm.NewFakeASM()
+	require.NoError(t, manager.MarkWalUploaded(files[0]))
+	a := newDaemonArchiver(t.Context(), 1, 0, time.Minute, manager, func(ctx context.Context) (*WalUploader, error) {
+		return PrepareMultiStorageWalUploader(ctx, root, "")
+	})
+	defer a.Close()
+	wal := st.GetSubFolder(utility.WalPath)
+	exists, err := wal.Exists(t.Context(), filepath.Base(files[0]))
+	require.NoError(t, err)
+	require.False(t, exists)
+	archiveTestPush(t, a, files[0])
+	r, err := wal.ReadObject(t.Context(), filepath.Base(files[0]))
+	require.NoError(t, err)
+	data, err := io.ReadAll(r)
+	require.NoError(t, r.Close())
+	require.NoError(t, err)
+	require.Equal(t, "test WAL", string(data))
 }
 
 type archiveTestStorageSelector struct {
