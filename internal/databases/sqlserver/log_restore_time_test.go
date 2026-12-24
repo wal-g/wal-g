@@ -35,6 +35,11 @@ func TestToServerTime(t *testing.T) {
 	assert.Equal(t, time.Date(2026, 12, 24, 16, 0, 0, 0, time.UTC), toServerTime(stopAt, 6*time.Hour))
 }
 
+func TestWallClock(t *testing.T) {
+	fromDriver := time.Date(2026, 12, 24, 15, 0, 3, 0, time.FixedZone("", 6*3600))
+	assert.Equal(t, time.Date(2026, 12, 24, 15, 0, 3, 0, time.UTC), wallClock(fromDriver))
+}
+
 func TestBackupUTCOffset(t *testing.T) {
 	name := "wal_20261224T090000Z"
 	start := func(h, m int) time.Time { return time.Date(2026, 12, 24, h, m, 0, 0, time.UTC) }

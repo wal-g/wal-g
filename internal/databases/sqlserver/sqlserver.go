@@ -433,9 +433,15 @@ func backupUTCOffset(header *BackupProperties, logBackupName string) (time.Durat
 }
 
 // toServerTime returns the server's wall clock at the instant t, labeled as UTC,
-// which is how the driver returns the server's datetime values.
+// which is how GetBackupProperties reports the server's datetime values.
 func toServerTime(t time.Time, offset time.Duration) time.Time {
 	return t.UTC().Add(offset)
+}
+
+// wallClock keeps the wall clock of a server datetime and drops the location which the driver
+// put on it (the `timezone` connection parameter, UTC by default).
+func wallClock(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
 }
 
 func runParallel(f func(int) error, cnt int, concurrency int) error {
@@ -571,6 +577,7 @@ func GetBackupProperties(ctx context.Context,
 		if err != nil {
 			return nil, err
 		}
+		dbf.BackupStartDate, dbf.BackupFinishDate = wallClock(dbf.BackupStartDate), wallClock(dbf.BackupFinishDate)
 		dbf.BackupURL = urls
 		dbf.BackupFile = backupName
 		res = append(res, &dbf)

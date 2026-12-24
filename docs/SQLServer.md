@@ -119,6 +119,8 @@ Restores transaction logs up to the `--until` moment (RFC3339, any offset; now b
 The moment is converted to the local time of the server which made each log backup, so the servers may be in different time zones.
 Before SQL Server 2022 that server's UTC offset is derived from the log backup's start time and name,
 so keep the clocks of SQL Server and the `wal-g` host in sync.
+Each database's log backup must then also start within 14 minutes of `log-push` starting
+(with more databases than `SQLSERVER_DB_CONCURRENCY`, later ones wait their turn).
 
 ### ``backup-list``
 
