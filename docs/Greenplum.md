@@ -284,10 +284,18 @@ wal-g backup-fetch LATEST --in-place --config=/path/to/config.yaml
 #### Delete concurrency
 During the delete execution, WAL-G can process segments in parallel mode. To control, how many segments will be processed simultaneously, use the `WALG_GP_DELETE_CONCURRENCY` setting. The default value is `1`.
 
-All parallel segments share the same [temporary file limit](README.md#temporary-files-for-deletion)
-(`WALG_DELETE_TEMP_FILE_LIMIT`).
-Reducing concurrency can lower peak space usage while sorting AO and PAX references.
+#### Temporary files for deletion
+`WALG_DELETE_TEMP_FILE_LIMIT` sets the maximum combined size **in bytes** of temporary
+deletion plans (`wal-g-delete-*`) and reference indexes (`wal-g-references-*`).
+All segments in one WAL-G process share this limit, including during dry runs.
+For example, `WALG_DELETE_TEMP_FILE_LIMIT=1073741824` allows 1 GiB.
+Leave the setting unset or set it to `0` to disable the limit.
+
+Allow space for both the inputs and the output of each sort or merge.
 Prepared deletion plans remain on disk until the operation finishes.
+If a write would exceed the limit, WAL-G stops planning before that write.
+Lowering `WALG_GP_DELETE_CONCURRENCY` can reduce peak disk usage while sorting AO and PAX references.
+On Unix, set `TMPDIR` to an existing writable directory to move these files.
 
 #### AO/AOCS size threshold
 To control the minimal size of the AO/AOCS segment file to be uploaded into the shared storage, use the `WALG_GP_AOSEG_SIZE_THRESHOLD`. The higher this value, the bigger the size of a single backup and the smaller the size of the shared AO/AOCS storage folder. Default value is `1048576 (1MB)`.
