@@ -714,6 +714,14 @@ Deletes outdated WAL archives and backups leftover files from storage, e.g. unsu
 
 If there are no non-permanent backup in storage, command won`t delete anything. To bypass this check, and delete garbage anyway, use ``--without-backup-check`` flag.
 
+Use `--skip-retained` to continue cleanup when S3 refuses to delete objects with
+confirmed active Object Lock retention. Other errors still stop cleanup. The
+command reports the total number of deferred objects, up to 10 object keys,
+and the number of objects not shown.
+Deferred objects remain in storage until a later cleanup run; this flag does not
+schedule a retry. Without the flag, deletion errors remain fatal.
+
+
 Usage:
 ```bash
 wal-g delete garbage           # Deletes outdated WAL archives and leftover backups files from storage
