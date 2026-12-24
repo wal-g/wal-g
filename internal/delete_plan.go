@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -260,7 +259,7 @@ func (p *DeletionPlan) Absorb(child *DeletionPlan) {
 type DeletionStage struct {
 	Label  string
 	Folder storage.Folder
-	file   *os.File
+	file   *deletionTempFile
 	Count  int
 	verify func(context.Context) error
 }
@@ -588,7 +587,7 @@ func (p *DeletionPlan) Retained() []DeletionBackup {
 func (p *DeletionPlan) Defer(reason string) { p.Unresolved = append(p.Unresolved, reason) }
 
 func (p *DeletionPlan) NewStage(label string, folder storage.Folder) (*DeletionStage, error) {
-	f, err := os.CreateTemp("", "wal-g-delete-*")
+	f, err := newDeletionTempFile("wal-g-delete-*")
 	if err != nil {
 		return nil, err
 	}
@@ -733,9 +732,7 @@ func (p *DeletionPlan) preparePayload(ctx context.Context, base storage.Folder, 
 func (p *DeletionPlan) Close() {
 	for _, s := range p.Stages {
 		if s.file != nil {
-			name := s.file.Name()
-			_ = s.file.Close()
-			_ = os.Remove(name)
+			s.file.remove()
 		}
 	}
 }
