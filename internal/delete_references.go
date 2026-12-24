@@ -12,6 +12,8 @@ import (
 	"io"
 	"os"
 	"sort"
+
+	"github.com/wal-g/tracelog"
 )
 
 const deletionReferenceSize = sha256.Size
@@ -95,6 +97,7 @@ func (r *DeletionReferences) Seal() error {
 		return err
 	}
 	r.count = stat.Size() / deletionReferenceSize
+	tracelog.InfoLogger.Printf("Deletion reference index: %d bytes, %d records", stat.Size(), r.count)
 	return nil
 }
 

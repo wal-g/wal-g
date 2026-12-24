@@ -1,6 +1,7 @@
 package internal_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -9,10 +10,22 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/wal-g/tracelog"
 	"github.com/wal-g/wal-g/internal"
 	conf "github.com/wal-g/wal-g/internal/config"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
 )
+
+func TestDeletionReferencesEmptyIndexIsSilent(t *testing.T) {
+	refs, err := internal.NewDeletionReferences()
+	require.NoError(t, err)
+	defer refs.Close()
+	var log bytes.Buffer
+	defer tracelog.InfoLogger.SetOutput(tracelog.InfoLogger.Writer())
+	tracelog.InfoLogger.SetOutput(&log)
+	require.NoError(t, refs.Seal())
+	require.NotContains(t, log.String(), "Deletion reference index:")
+}
 
 func TestDeletionReferencesMergesRuns(t *testing.T) {
 	dir := t.TempDir()
@@ -30,6 +43,10 @@ func TestDeletionReferencesMergesRuns(t *testing.T) {
 	for i := 40000; i >= 0; i-- {
 		require.NoError(t, refs.Add(fmt.Sprint(i*2)))
 	}
+	var log bytes.Buffer
+	defer tracelog.InfoLogger.SetOutput(tracelog.InfoLogger.Writer())
+	tracelog.InfoLogger.SetOutput(&log)
+	require.NoError(t, refs.Seal())
 	require.NoError(t, refs.Seal())
 	files, err := os.ReadDir(dir)
 	require.NoError(t, err)
@@ -37,6 +54,7 @@ func TestDeletionReferencesMergesRuns(t *testing.T) {
 	index, err := files[0].Info()
 	require.NoError(t, err)
 	require.EqualValues(t, 40001*sha256.Size, index.Size())
+	require.Equal(t, 1, strings.Count(log.String(), fmt.Sprintf("Deletion reference index: %d bytes", index.Size())))
 	for _, i := range []int{0, 2, 1310, 65536, 80000} {
 		exists, err := refs.Contains(fmt.Sprint(i))
 		require.NoError(t, err)
