@@ -67,3 +67,35 @@ func TestGetBinlogPreviousGTIDsRemoteDoesNotRequireTempDir(t *testing.T) {
 
 	assert.Equal(t, expectedGTIDSet.String(), actualGTIDSet.String())
 }
+
+func TestUncompressedBinlogs(t *testing.T) {
+	binlogData, err := os.ReadFile(testFilenameSmall)
+	require.NoError(t, err)
+
+	folder := memory.NewFolder("", memory.NewKVS())
+	binlogs := []string{binlog1, binlog2}
+	for _, name := range binlogs {
+		require.NoError(t, folder.GetSubFolder(BinlogPath).PutObject(t.Context(), name, bytes.NewReader(binlogData)))
+	}
+
+	t.Run("fetch", func(t *testing.T) {
+		dstDir := t.TempDir()
+		handler := newIndexHandler(dstDir)
+		future := time.Now().Add(time.Hour)
+		require.NoError(t, fetchLogs(t.Context(), folder, dstDir, time.Time{}, future, future, handler))
+		assert.Equal(t, binlogs, handler.binlogs)
+		for _, name := range binlogs {
+			got, err := os.ReadFile(filepath.Join(dstDir, name))
+			require.NoError(t, err)
+			assert.Equal(t, binlogData, got)
+		}
+	})
+
+	t.Run("find", func(t *testing.T) {
+		gtid, err := GetBinlogPreviousGTIDsRemote(t.Context(), folder.GetSubFolder(BinlogPath), binlog2, mysql.MySQLFlavor)
+		require.NoError(t, err)
+		name, err := getLastUploadedBinlogBeforeGTID(t.Context(), folder, gtid, mysql.MySQLFlavor)
+		require.NoError(t, err)
+		assert.Equal(t, binlog2, name)
+	})
+}

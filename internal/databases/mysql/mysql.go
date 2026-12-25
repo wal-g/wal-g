@@ -145,12 +145,16 @@ func getLastUploadedBinlog(ctx context.Context, folder storage.Folder) (string, 
 	if len(logFiles) == 0 {
 		return "", nil
 	}
-	name := logFiles[len(logFiles)-1].GetName()
+	return trimCompressionExtension(logFiles[len(logFiles)-1].GetName()), nil
+}
+
+// trimCompressionExtension returns the binlog name of a stored object. With the "none" compression method
+// the object has no extra extension, and the binlog number (e.g. ".000001") must stay.
+func trimCompressionExtension(name string) string {
 	if ext := path.Ext(name); compression.FindDecompressor(ext) != nil {
-		// remove archive extension (like .br)
-		name = strings.TrimSuffix(name, ext)
+		return strings.TrimSuffix(name, ext)
 	}
-	return name, nil
+	return name
 }
 
 func getLastUploadedBinlogBeforeGTID(ctx context.Context, folder storage.Folder, gtid gomysql.GTIDSet, flavor string) (string, error) {
@@ -171,7 +175,7 @@ func getLastUploadedBinlogBeforeGTID(ctx context.Context, folder storage.Folder,
 			return "", err
 		}
 		if gtid.Contain(prevGtid) {
-			return utility.TrimFileExtension(logFiles[i].GetName()), nil
+			return trimCompressionExtension(logFiles[i].GetName()), nil
 		}
 	}
 	tracelog.WarningLogger.Printf("failed to find uploaded binlog behind %s", gtid)
@@ -533,7 +537,7 @@ outer:
 		}
 		for _, logFile := range logsToFetch {
 			startTS = logFile.GetLastModified()
-			binlogName := utility.TrimFileExtension(logFile.GetName())
+			binlogName := trimCompressionExtension(logFile.GetName())
 			binlogPath := path.Join(dstDir, binlogName)
 			tracelog.InfoLogger.Printf("downloading %s into %s", binlogName, binlogPath)
 			if err = internal.DownloadFileTo(ctx, internal.NewFolderReader(logFolder), binlogName, binlogPath); err != nil {
