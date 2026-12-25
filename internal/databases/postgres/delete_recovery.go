@@ -198,7 +198,7 @@ func (r *deletionWALRetention) retainBackup(p *internal.DeletionPlan, b *interna
 	if err := p.CheckRetainedAncestry(*b); err != nil {
 		return fmt.Errorf("WALs retained: %w", err)
 	}
-	size, err := deletionWALSegmentSize(data.Sentinel)
+	size, err := deletionWALSegmentSize(b.Name, &data.Sentinel)
 	if err != nil {
 		return fmt.Errorf("WALs retained: WAL segment size for %s: %w", b.Name, err)
 	}
@@ -282,11 +282,25 @@ func (r *deletionWALRetention) eligible(obj storage.Object) bool {
 	return true
 }
 
-func deletionWALSegmentSize(s BackupSentinelDto) (uint64, error) {
+var recoveryBackupName = regexp.MustCompile("^" + patternPgBackupName + "$")
+
+func deletionStartWAL(name string, s *BackupSentinelDto) string {
+	if s.StartWalFileName != "" || s.EndWalFileName != "" {
+		return s.StartWalFileName
+	}
+	// Legacy sentinels have LSNs but no WAL names. Only use the first WAL
+	// in a valid backup name, since a delta can also name its parent.
+	if s.BackupStartLSN == nil || s.BackupFinishLSN == nil || !recoveryBackupName.MatchString(name) {
+		return ""
+	}
+	return utility.StripWalFileName(name)
+}
+
+func deletionWALSegmentSize(name string, s *BackupSentinelDto) (uint64, error) {
 	boundaries := []struct {
 		name string
 		lsn  *LSN
-	}{{s.StartWalFileName, s.BackupStartLSN}, {s.EndWalFileName, s.BackupFinishLSN}}
+	}{{deletionStartWAL(name, s), s.BackupStartLSN}, {s.EndWalFileName, s.BackupFinishLSN}}
 	var size uint64
 	for candidate := uint64(1 << 20); candidate <= 1<<30; candidate <<= 1 {
 		matches, recorded := true, false
