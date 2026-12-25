@@ -62,7 +62,13 @@ func NewDeleteHandler(ctx context.Context, folder storage.Folder, args DeleteArg
 		permanentBackupNames = append(permanentBackupNames, name)
 	}
 	isPermanentFunc := func(obj storage.Object) bool {
-		return internal.IsPermanent(obj.GetName(), permanentBackups, BackupNameLength)
+		key := strings.TrimLeft(obj.GetName(), "/")
+		key = strings.TrimPrefix(key, utility.BaseBackupPath)
+
+		name := utility.StripLeftmostBackupName(key)
+		name = strings.TrimSuffix(name, RestorePointSuffix)
+
+		return permanentBackups[name]
 	}
 
 	return &DeleteHandler{

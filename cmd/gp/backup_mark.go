@@ -9,9 +9,20 @@ import (
 )
 
 const (
-	BackupMarkShortDescription = "Marks a backup permanent or impermanent"
-	BackupMarkLongDescription  = `Marks a backup permanent by default, or impermanent when flag is provided.
-Permanent backups are prevented from being removed when running delete.`
+	BackupMarkShortDescription = `Marks a backup permanent or impermanent.
+WARNING: Modifying backup permanence updates the sentinel modification time.`
+
+	BackupMarkLongDescription = `Marks a backup permanent by default, or impermanent when flag is provided.
+Permanent backups are prevented from being removed when running delete.
+
+WARNING: Marking or unmarking a backup updates its sentinel's modification
+time. This may cause older backups to be treated as the latest backup,
+affecting backup listing, restoration, incremental backup selection,
+and time-based retention policies.
+
+Use explicit backup names instead of LATEST after changing backup
+permanence. Review deletion plans before using --confirm.`
+
 	ImpermanentDescription = "Marks a backup impermanent"
 	ImpermanentFlag        = "impermanent"
 )

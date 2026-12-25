@@ -55,7 +55,7 @@ func (mf GenericMetaFetcher) fetch(
 		StartTime:        sentinel.StartTime,
 		FinishTime:       sentinel.FinishTime,
 		IsPermanent:      sentinel.IsPermanent,
-		IncrementDetails: &internal.NopIncrementDetailsFetcher{},
+		IncrementDetails: NewIncrementDetailsFetcher(ctx, backup),
 		UserData:         sentinel.UserData,
 	}, nil
 }
@@ -110,4 +110,32 @@ func modifyBackupSentinel(ctx context.Context,
 		return errors.Wrap(err, "failed to upload the modified metadata to the storage")
 	}
 	return nil
+}
+
+type IncrementDetailsFetcher struct {
+	ctx    context.Context
+	backup internal.Backup
+}
+
+func NewIncrementDetailsFetcher(ctx context.Context, backup internal.Backup) *IncrementDetailsFetcher {
+	return &IncrementDetailsFetcher{ctx: ctx, backup: backup}
+}
+
+func (idf *IncrementDetailsFetcher) Fetch() (bool, internal.IncrementDetails, error) {
+	var sentinel BackupSentinelDto
+
+	err := idf.backup.FetchSentinel(idf.ctx, &sentinel)
+	if err != nil {
+		return false, internal.IncrementDetails{}, err
+	}
+
+	if !sentinel.IsIncremental() {
+		return false, internal.IncrementDetails{}, nil
+	}
+
+	return true, internal.IncrementDetails{
+		IncrementFrom:     *sentinel.IncrementFrom,
+		IncrementFullName: *sentinel.IncrementFullName,
+		IncrementCount:    *sentinel.IncrementCount,
+	}, nil
 }
