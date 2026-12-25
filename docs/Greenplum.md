@@ -144,6 +144,20 @@ Journal accounting is skipped for permanent backups (marked with ``--permanent``
 
 Currently, only ``delete target`` cleans up and re-merges the corresponding journal entries when a backup is removed; other ``delete`` modes (``before``, ``retain``, ``everything``, ``garbage``) leave existing journals untouched.
 
+### ``backup-mark``
+
+Marks a cluster backup as permanent or impermanent. Permanent backups are protected from the `delete` commands, together with the WAL required to restore them.
+
+```bash
+wal-g backup-mark backup --config=config.yaml
+
+wal-g backup-mark backup --impermanent --config=config.yaml
+```
+
+* `--impermanent`, `-i` marks the backup impermanent (by default it is marked permanent).
+
+A backup can also be created permanent from the start with `backup-push --permanent`.
+
 ### ``backup-fetch``
 
 When fetching base backups, the user should pass in the cluster restore configuration and the name of the backup.
