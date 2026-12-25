@@ -19,12 +19,31 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-type storedDeleteBackup struct {
+type testBackupObject struct {
 	DefaultBackupObject
-	storageName string
+	storageName   string
+	isFull        bool
+	baseName      string
+	incrementFrom string
 }
 
-func (b storedDeleteBackup) GetStorage() string { return b.storageName }
+func (b testBackupObject) GetStorage() string           { return b.storageName }
+func (b testBackupObject) IsFullBackup() bool           { return b.isFull }
+func (b testBackupObject) GetBaseBackupName() string    { return b.baseName }
+func (b testBackupObject) GetIncrementFromName() string { return b.incrementFrom }
+
+func newTestBackup(storageName, name string, isFull bool, base, from string) BackupObject {
+	object := storage.NewLocalObject(name+utility.SentinelSuffix, time.Time{}, 0)
+	return testBackupObject{DefaultBackupObject{object}, storageName, isFull, base, from}
+}
+
+func newFullTestBackup(storageName, name string) BackupObject {
+	return newTestBackup(storageName, name, true, name, name)
+}
+
+func newDeltaTestBackup(storageName, name, base, from string) BackupObject {
+	return newTestBackup(storageName, name, false, base, from)
+}
 
 func TestDeleteTargetPreservesOtherStoragesAndSkippedFolders(t *testing.T) {
 	collector := stats.NewMockCollector(gomock.NewController(t))
@@ -41,9 +60,7 @@ func TestDeleteTargetPreservesOtherStoragesAndSkippedFolders(t *testing.T) {
 		for _, key := range keys {
 			require.NoError(t, folder.PutObject(t.Context(), utility.BaseBackupPath+key, strings.NewReader("data")))
 		}
-		backups = append(backups, storedDeleteBackup{
-			DefaultBackupObject{storage.NewLocalObject(name+utility.SentinelSuffix, time.Time{}, 0)}, destination,
-		})
+		backups = append(backups, newFullTestBackup(destination, name))
 	}
 	folder := multistorage.SetPolicies(multistorage.NewFolder(folders, collector), policies.UniteAllStorages)
 	folder, err := multistorage.UseAllAliveStorages(t.Context(), folder)
@@ -97,8 +114,7 @@ func TestDeleteTargetAllowsPermanentButSweepsProtectIt(t *testing.T) {
 	newBackups := func() []BackupObject {
 		backups := []BackupObject{}
 		for _, name := range []string{permanentName, otherName} {
-			backups = append(backups, storedDeleteBackup{
-				DefaultBackupObject{storage.NewLocalObject(name+utility.SentinelSuffix, time.Time{}, 0)}, "default"})
+			backups = append(backups, newFullTestBackup("default", name))
 		}
 		return backups
 	}
@@ -240,20 +256,11 @@ func TestFindTargetByNameEmpty(t *testing.T) {
 	assert.Equal(t, nil, actual)
 }
 
-type testBackupObject struct {
-	DefaultBackupObject
-	isFull bool
-}
-
-func (o testBackupObject) IsFullBackup() bool {
-	return o.isFull
-}
-
 var deleteBeforeBaseTime = time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func newTestBackupObject(name string, hours int, isFull bool) BackupObject {
 	object := storage.NewLocalObject(name, deleteBeforeBaseTime.Add(time.Duration(hours)*time.Hour), 0)
-	return testBackupObject{DefaultBackupObject{object}, isFull}
+	return testBackupObject{DefaultBackupObject{object}, "default", isFull, name, name}
 }
 
 func createDeleteBeforeHandler() *DeleteHandler {
@@ -448,4 +455,141 @@ func TestFindTargetRetainAfterForbiddenModifier(t *testing.T) {
 			assert.Nil(t, target)
 		})
 	}
+}
+
+func dependantBackupNames(t *testing.T, handler *DeleteHandler, target BackupObject) []string {
+	t.Helper()
+	backups := handler.findDependantBackups(target)
+	names := make([]string, 0, len(backups))
+	for _, backup := range backups {
+		require.Equal(t, target.GetStorage(), backup.GetStorage(),
+			"%s belongs to another storage", backup.GetBackupName())
+		names = append(names, backup.GetBackupName())
+	}
+	require.NotEmpty(t, names, "target must always return")
+	require.Equal(t, target.GetBackupName(), names[0], "target must return first")
+	return names
+}
+
+func TestFindDependantBackups(t *testing.T) {
+	backups := []BackupObject{
+		newFullTestBackup("default", "base_001"),
+		newDeltaTestBackup("default", "base_002_D_001", "base_001", "base_001"),
+		newDeltaTestBackup("default", "base_003_D_002", "base_001", "base_002_D_001"),
+		newDeltaTestBackup("default", "base_004_D_002", "base_001", "base_002_D_001"),
+		newDeltaTestBackup("default", "base_005_D_003", "base_001", "base_003_D_002"),
+		newDeltaTestBackup("default", "base_006_D_001", "base_001", "base_001"),
+		newFullTestBackup("default", "base_007"),
+		newDeltaTestBackup("default", "base_008_D_007", "base_007", "base_007"),
+		newFullTestBackup("default", "base_009"),
+	}
+	byName := map[string]BackupObject{}
+	for _, backup := range backups {
+		byName[backup.GetBackupName()] = backup
+	}
+
+	testCases := []struct {
+		name     string
+		target   string
+		expected []string
+	}{
+		{
+			name:     "full backup without increments",
+			target:   "base_009",
+			expected: []string{"base_009"},
+		},
+		{
+			name:   "full backup with the whole increment tree",
+			target: "base_001",
+			expected: []string{
+				"base_001", "base_002_D_001", "base_003_D_002", "base_004_D_002", "base_005_D_003", "base_006_D_001",
+			},
+		},
+		{
+			name:     "another full backup takes only its own chain",
+			target:   "base_007",
+			expected: []string{"base_007", "base_008_D_007"},
+		},
+		{
+			name:     "delta excludes its ancestors and siblings",
+			target:   "base_002_D_001",
+			expected: []string{"base_002_D_001", "base_003_D_002", "base_004_D_002", "base_005_D_003"},
+		},
+		{
+			name:     "delta with a single descendant",
+			target:   "base_003_D_002",
+			expected: []string{"base_003_D_002", "base_005_D_003"},
+		},
+		{
+			name:     "last delta in chain",
+			target:   "base_005_D_003",
+			expected: []string{"base_005_D_003"},
+		},
+		{
+			name:     "delta of the same base in a sibling branch",
+			target:   "base_006_D_001",
+			expected: []string{"base_006_D_001"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := CreateMockDeleteHandler(backups, nil)
+			target := byName[tc.target]
+			require.NotNil(t, target)
+
+			assert.ElementsMatch(t, tc.expected, dependantBackupNames(t, handler, target))
+		})
+	}
+}
+
+func TestFindDependantBackupsIgnoresOtherStorages(t *testing.T) {
+	s1Full := newFullTestBackup("s1", "base_001")
+	s1Delta := newDeltaTestBackup("s1", "base_002_D_001", "base_001", "base_001")
+	s2Full := newFullTestBackup("s2", "base_001")
+	backups := []BackupObject{
+		s1Full,
+		s1Delta,
+		s2Full,
+		newDeltaTestBackup("s2", "base_002_D_001", "base_001", "base_001"),
+		newDeltaTestBackup("s2", "base_003_D_002", "base_001", "base_002_D_001"),
+	}
+
+	testCases := []struct {
+		name     string
+		target   BackupObject
+		expected []string
+	}{
+		{"full backup in s1", s1Full, []string{"base_001", "base_002_D_001"}},
+		{"delta in s1", s1Delta, []string{"base_002_D_001"}},
+		{"full backup in s2", s2Full, []string{"base_001", "base_002_D_001", "base_003_D_002"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := CreateMockDeleteHandler(backups, nil)
+
+			assert.ElementsMatch(t, tc.expected, dependantBackupNames(t, handler, tc.target))
+		})
+	}
+}
+
+func TestFindDependantBackupsIgnoresFullBackupIncrementSource(t *testing.T) {
+	target := newFullTestBackup("default", "base_001")
+	backups := []BackupObject{
+		target,
+		newTestBackup("default", "base_002", true, "base_001", "base_001"),
+		newDeltaTestBackup("default", "base_003_D_001", "base_001", "base_001"),
+	}
+	handler := CreateMockDeleteHandler(backups, nil)
+
+	assert.ElementsMatch(t, []string{"base_001", "base_003_D_001"}, dependantBackupNames(t, handler, target))
+}
+
+func TestFindDependantBackupsReturnsEachBackupOnce(t *testing.T) {
+	target := newFullTestBackup("default", "base_001")
+	delta := newDeltaTestBackup("default", "base_002_D_001", "base_001", "base_001")
+	handler := CreateMockDeleteHandler([]BackupObject{target, delta, target, delta}, nil)
+
+	assert.ElementsMatch(t, []string{"base_001", "base_002_D_001"}, dependantBackupNames(t, handler, target))
 }

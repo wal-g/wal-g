@@ -564,7 +564,6 @@ func (h *DeleteHandler) findRelatedBackups(target BackupObject) []BackupObject {
 	return relatedBackups
 }
 
-// TODO: unit tests
 // Find all backups dependant on the target.
 // All delta backups which have the target as the ancestor in increment chain
 // are considered as dependant.
