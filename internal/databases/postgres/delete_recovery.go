@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -132,8 +133,17 @@ func PlanRecoveryDeletion(ctx context.Context, root storage.Folder, destination 
 		return p, err
 	}
 	if logs {
+		firstWALStage := len(p.Stages)
 		if err := PlanRecoveryWALs(ctx, p); err != nil {
 			return p, err
+		}
+		backupPresent := slices.ContainsFunc(p.Results, func(result *internal.DeletionResult) bool {
+			return result.Status != "absent"
+		})
+		if !backupPresent {
+			for _, stage := range p.Stages[firstWALStage:] {
+				stage.WarnOnDeleteError = true
+			}
 		}
 	}
 	return p, internal.PlanDeletionJournals(ctx, p, utility.WalPath)
