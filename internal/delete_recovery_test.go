@@ -402,19 +402,79 @@ func TestRecoveryGreenplumDirectMappingAndUnknownReferences(t *testing.T) {
 	recoveryExists(t, root, "delete_recovery/greenplum/backup_B1.json", false)
 }
 
+func TestRecoveryGreenplumLegacyPermanentBackup(t *testing.T) {
+	original := postgres.WalSegmentSize
+	t.Cleanup(func() { postgres.SetWalSize(original >> 20) })
+	postgres.SetWalSize(64)
+	root := fs.NewFolder(t.TempDir(), "")
+	base := root.GetSubFolder(utility.BaseBackupPath)
+	seg := root.GetSubFolder(greenplum.FormatSegmentStoragePrefix(-1))
+	segBase := seg.GetSubFolder(utility.BaseBackupPath)
+	legacy := putReviewV2(t, seg, 1, true, true, "")
+	target := putPGRecovery(t, seg, 3, false)
+	current := putPGRecovery(t, seg, 4, false)
+	for cluster, name := range map[string]string{"backup_old": legacy, "backup_target": target, "backup_current": current} {
+		meta := greenplum.SegmentMetadata{ContentID: -1, BackupName: name}
+		if name == legacy {
+			// The restore point extends protection into the next WAL segment.
+			meta.RestorePointLSN = postgres.LSN(2*postgres.WalSegmentSize + 1).String()
+		}
+		s := greenplum.BackupSentinelDto{IsPermanent: name == legacy, Segments: []greenplum.SegmentMetadata{meta}}
+		recoveryPut(t, base, cluster+utility.SentinelSuffix, s.String())
+		recoveryPut(t, segBase, name+"/ao_files_metadata.json", `{"Files":{}}`)
+	}
+	wal := seg.GetSubFolder(utility.WalPath)
+	for i := 1; i <= 4; i++ {
+		recoveryPut(t, wal, postgres.WalSegmentNo(i).GetFilename(1), "wal")
+	}
+
+	p, err := greenplum.PlanRecoveryDeletion(t.Context(), root, "default", []string{"backup_target"}, true)
+	require.NoError(t, err)
+	defer p.Close()
+	require.NoError(t, p.Execute(t.Context(), true))
+	recoveryExists(t, base, "backup_target"+utility.SentinelSuffix, false)
+	recoveryExists(t, segBase, target+utility.SentinelSuffix, false)
+	recoveryExists(t, base, "backup_old"+utility.SentinelSuffix, true)
+	recoveryExists(t, segBase, legacy+utility.SentinelSuffix, true)
+	recoveryExists(t, segBase, current+utility.SentinelSuffix, true)
+	for i := 1; i <= 4; i++ {
+		recoveryExists(t, wal, postgres.WalSegmentNo(i).GetFilename(1), i != 3)
+	}
+}
+
 func TestRecoveryPostgresWALSegmentSize(t *testing.T) {
 	original := postgres.WalSegmentSize
 	t.Cleanup(func() { postgres.SetWalSize(original / (1024 * 1024)) })
-	for _, configured := range []uint64{16, 64} {
-		t.Run(fmt.Sprint(configured), func(t *testing.T) {
-			postgres.SetWalSize(configured)
+	const segmentSize = 64 << 20
+	const start = 10*segmentSize + 1
+	const retained = "base_00000001000000000000000A"
+	const recorded = `,"StartWalFileName":"00000001000000000000000A","EndWalFileName":"00000001000000000000000A"`
+	for _, tc := range []struct {
+		name, backup, boundaries string
+		configured, lsn          uint64
+		wantErr                  string
+	}{
+		{"recorded", retained, recorded, 64, start, ""},
+		{"recorded mismatch", retained, recorded, 16, start, "configured"},
+		{"legacy", retained, "", 64, start, ""},
+		{"legacy at segment boundary", retained, "", 64, 11 * segmentSize, ""},
+		{"legacy with LSN suffix", retained + "_00000001", "", 64, start, ""},
+		{"legacy mismatch", retained, "", 16, start, "configured"},
+		{"legacy ambiguous", "base_000000010000000000000000", "", 64, 1, "ambiguous"},
+		{"legacy malformed name", retained + "_bad", "", 64, start, "missing or inconsistent"},
+		{"legacy inconsistent LSN", retained, "", 64, 1, "missing or inconsistent"},
+		{"conflicting start", retained, `,"StartWalFileName":"000000010000000000000009"`, 64, start, "missing or inconsistent"},
+		{"invalid recorded end", retained, `,"EndWalFileName":"invalid"`, 64, start, "missing or inconsistent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			postgres.SetWalSize(tc.configured)
 			root := fs.NewFolder(t.TempDir(), "")
 			base := root.GetSubFolder(utility.BaseBackupPath)
-			const retained = "base_00000001000000000000000A"
 			const target = "base_000000010000000000000001"
-			const start = 10*64*1024*1024 + 1
-			recoveryPut(t, base, retained+utility.SentinelSuffix, fmt.Sprintf(`{"LSN":%d,"FinishLSN":%d,"StartWalFileName":"00000001000000000000000A","EndWalFileName":"00000001000000000000000A"}`, start, start+5))
-			recoveryPut(t, base, retained+"/metadata.json", fmt.Sprintf(`{"start_lsn":%d,"finish_lsn":%d,"is_permanent":false}`, start, start+5))
+			recoveryPut(t, base, tc.backup+utility.SentinelSuffix,
+				fmt.Sprintf(`{"LSN":%d,"FinishLSN":%d%s}`, tc.lsn, tc.lsn+5, tc.boundaries))
+			recoveryPut(t, base, tc.backup+"/metadata.json",
+				fmt.Sprintf(`{"start_lsn":%d,"finish_lsn":%d,"is_permanent":false}`, tc.lsn, tc.lsn+5))
 			recoveryPut(t, base, target+"/payload", "broken")
 			wal := root.GetSubFolder(utility.WalPath)
 			for _, key := range []string{"000000010000000000000009", "00000001000000000000000A"} {
@@ -425,14 +485,14 @@ func TestRecoveryPostgresWALSegmentSize(t *testing.T) {
 			defer p.Close()
 			err = p.Execute(t.Context(), true)
 			recoveryExists(t, wal, "00000001000000000000000A", true)
-			recoveryExists(t, base, retained+utility.SentinelSuffix, true)
+			recoveryExists(t, base, tc.backup+utility.SentinelSuffix, true)
 			recoveryExists(t, base, target+"/payload", false)
-			if configured == 64 {
+			if tc.wantErr == "" {
 				require.NoError(t, err)
 			} else {
-				require.ErrorContains(t, err, "WAL segment size")
+				require.ErrorContains(t, err, tc.wantErr)
 			}
-			recoveryExists(t, wal, "000000010000000000000009", configured != 64)
+			recoveryExists(t, wal, "000000010000000000000009", tc.wantErr != "")
 		})
 	}
 }

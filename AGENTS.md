@@ -51,6 +51,10 @@ solely to defend against them.
   after its last object has been deleted. If checking for leftover data, inspect
   actual objects within the exact backup prefix, including zero-byte objects;
   fail on inspection errors rather than treating them as an empty listing.
+- Recovery deletion can infer WAL segment size for legacy sentinels from the
+  backup name and start LSN only when both WAL names are missing.
+  Keep WALs on ambiguous or conflicting evidence.
+  See `TestRecoveryPostgresWALSegmentSize` and `TestRecoveryGreenplumLegacyPermanentBackup`.
 
 ### Reservation/deletion design under discussion
 
