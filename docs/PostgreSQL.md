@@ -859,6 +859,7 @@ Change the path on all nodes of the cluster and in every job that runs WAL-G (`a
 
 If the old cluster was on a timeline above 1, the new backups and WAL sort before the old ones by name:
 
+- `backup-push` (full, delta and remote) fails with `storage has ... backup(s) with a higher timeline or LSN than the new backup`.
 - `delete retain` and `delete before` delete the new backups and WAL ([#636](https://github.com/wal-g/wal-g/issues/636)).
 - `delete garbage` deletes the new backups and WAL while backups of the old cluster remain ([#2896](https://github.com/wal-g/wal-g/issues/2896)).
 - History files (`NNNNNNNN.history`) of the old cluster remain in storage and are never overwritten, so archiving, promote and standby recovery can fail.

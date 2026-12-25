@@ -89,6 +89,7 @@ type BackupArguments struct {
 	composerInitFunc         func(ctx context.Context, handler *BackupHandler) error
 	preventConcurrentBackups bool
 	waitForWALArchive        bool
+	checkBackupOrder         bool
 	countJournals            bool
 	json                     bool
 	pretty                   bool
@@ -180,6 +181,11 @@ func (ba *BackupArguments) EnableWaitForWALArchive() {
 	ba.waitForWALArchive = true
 }
 
+// EnableBackupOrderCheck forbids a backup if storage has a backup with a higher timeline or LSN.
+func (ba *BackupArguments) EnableBackupOrderCheck() {
+	ba.checkBackupOrder = true
+}
+
 func (bh *BackupHandler) createAndPushBackup(ctx context.Context) {
 	var err error
 	folder := bh.Arguments.Uploader.Folder()
@@ -212,6 +218,8 @@ func (bh *BackupHandler) createAndPushBackup(ctx context.Context) {
 		chkpNum := orioledb.GetChkpNum(bh.PgInfo.PgDataDirectory)
 		bh.CurBackupInfo.StartChkpNum = &chkpNum
 	}
+	err = bh.checkBackupOrder(ctx, folder, bh.CurBackupInfo.Name)
+	tracelog.ErrorLogger.FatalOnError(err)
 	err = bh.handleDeltaBackup(ctx, folder)
 	tracelog.ErrorLogger.FatalOnError(err)
 	err = reserveBackupName(ctx, folder, bh.Arguments.backupsFolder, bh.CurBackupInfo.Name)
@@ -729,6 +737,8 @@ func (bh *BackupHandler) runRemoteBackup(ctx context.Context, rootFolder storage
 	tracelog.InfoLogger.Println("Starting remote backup")
 	err = baseBackup.Start(ctx, bh.Arguments.verifyPageChecksums, diskLimit)
 	tracelog.ErrorLogger.FatalOnError(err)
+	err = bh.checkBackupOrder(ctx, rootFolder, baseBackup.BackupName())
+	tracelog.ErrorLogger.FatalOnError(err)
 	err = reserveBackupName(ctx, rootFolder, utility.BaseBackupPath, baseBackup.BackupName())
 	tracelog.ErrorLogger.FatalOnError(err)
 
@@ -870,6 +880,78 @@ func (bh *BackupHandler) checkDataChecksums(ctx context.Context) error {
 				"because the --verify parameter is not set.")
 	}
 	return nil
+}
+
+const backupOrderHint = "HINT: after a PostgreSQL major version upgrade, use a new storage path: " +
+	"https://github.com/wal-g/wal-g/blob/master/docs/PostgreSQL.md#major-version-upgrade\n" +
+	"HINT: otherwise, check that this server is not an old primary or a lagging replica " +
+	"and that no other cluster uses the same storage path"
+
+// checkBackupOrder returns an error if storage has a backup with a higher timeline or LSN than the new one.
+// By default `delete` sorts backups from all alive storages in this order and would delete the new backup before the old ones.
+func (bh *BackupHandler) checkBackupOrder(ctx context.Context, rootFolder storage.Folder, backupName string) error {
+	if !bh.Arguments.checkBackupOrder {
+		return nil
+	}
+
+	backups, err := getBackupsFromAliveStorages(ctx, rootFolder, bh.Arguments.backupsFolder)
+	if err != nil {
+		return fmt.Errorf("failed to check the timeline and LSN of backups in storage: %w", err)
+	}
+
+	newBackup := storage.NewLocalObject(backupName, time.Time{}, 0)
+	highest, highestStorage, higherCount := newBackup, "", 0
+	for _, backup := range backups {
+		object := storage.NewLocalObject(backup.BackupName, time.Time{}, 0)
+		if !timelineAndSegmentNoLess(newBackup, object) {
+			continue
+		}
+		higherCount++
+		if timelineAndSegmentNoLess(highest, object) {
+			highest, highestStorage = object, backup.StorageName
+		}
+	}
+	if higherCount == 0 {
+		return nil
+	}
+	return fmt.Errorf("storage has %d backup(s) with a higher timeline or LSN than the new backup %s, "+
+		"the highest is %s in storage %s\n%s",
+		higherCount, backupName, highest.GetName(), highestStorage, backupOrderHint)
+}
+
+// getBackupsFromAliveStorages returns backups from all alive storages, not only from the one the new backup goes to.
+// If another storage cannot be listed, it logs a warning and skips that storage.
+func getBackupsFromAliveStorages(ctx context.Context, uploadFolder storage.Folder, backupsFolder string,
+) ([]internal.BackupTime, error) {
+	uploadStorage, err := multistorage.UsedStorage(uploadFolder)
+	if err != nil {
+		return nil, err
+	}
+	aliveFolder, err := multistorage.UseAllAliveStorages(ctx, uploadFolder)
+	if err != nil {
+		return nil, err
+	}
+
+	backups, err := internal.GetBackups(ctx, uploadFolder.GetSubFolder(backupsFolder))
+	if _, noBackups := err.(internal.NoBackupsFoundError); err != nil && !noBackups {
+		return nil, err
+	}
+	for _, name := range multistorage.UsedStorages(aliveFolder) {
+		if name == uploadStorage {
+			continue
+		}
+		var storageBackups []internal.BackupTime
+		folder, err := multistorage.UseSpecificStorage(ctx, name, aliveFolder)
+		if err == nil {
+			storageBackups, err = internal.GetBackups(ctx, folder.GetSubFolder(backupsFolder))
+		}
+		if _, noBackups := err.(internal.NoBackupsFoundError); err != nil && !noBackups {
+			tracelog.WarningLogger.Printf("Failed to check the timeline and LSN of backups in storage %s: %v", name, err)
+			continue
+		}
+		backups = append(backups, storageBackups...)
+	}
+	return backups, nil
 }
 
 // CheckArchiveCommand verifies the archive_mode and archive_command settings.

@@ -42,10 +42,11 @@ psql -f /tmp/scripts/amcheck.sql -v "ON_ERROR_STOP=1" postgres
 wal-g --config=${TMP_CONFIG} delete everything FORCE --confirm
 /tmp/scripts/drop_pg.sh
 
-# check that we can't make delta from other database than previous backup
+# check that we can't make a backup if storage has a backup with a higher LSN
 
 # create db
 initdb ${PGDATA}
+pg_resetwal -l 000000010000000000000010 ${PGDATA}
 echo "archive_mode = on" >> ${PGDATA}/postgresql.conf
 echo "archive_command = '/usr/bin/timeout 600 /usr/bin/wal-g --config=${TMP_CONFIG} wal-push %p'" >> ${PGDATA}/postgresql.conf
 echo "archive_timeout = 600" >> ${PGDATA}/postgresql.conf
@@ -67,12 +68,15 @@ echo "archive_timeout = 600" >> ${PGDATA}/postgresql.conf
 pg_ctl -D ${PGDATA} -w start
 pgbench -i -s 1 postgres
 
-# try to make delta backup
-! wal-g --config=${TMP_CONFIG} backup-push ${PGDATA} 2> /tmp/2
-# check error
-cat /tmp/2 | egrep -o "greater than current LSN" > /tmp/1
-echo "greater than current LSN" > /tmp/2
-diff /tmp/1 /tmp/2
+# try to make delta and full backups
+for full_flag in "" "-f"; do
+  if wal-g --config=${TMP_CONFIG} backup-push ${PGDATA} ${full_flag} 2> /tmp/2; then
+    echo "backup-push must fail"
+    exit 1
+  fi
+  # check error
+  grep "with a higher timeline or LSN than the new backup" /tmp/2
+done
 
 rm ${TMP_CONFIG}
 /tmp/scripts/drop_pg.sh
