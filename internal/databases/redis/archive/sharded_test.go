@@ -75,6 +75,18 @@ d36dacb40728f82b6453a611941cded23915d24a ip2:6379@16379,,tls-port=0,shard-id=3e0
 				"id2": {{"2731", "5460"}, {"10923", "13653"}},
 			},
 		},
+		{
+			name:                 "[success] old master left by a failover does not erase the slots",
+			redisFQDNToIDMap:     `{"hostname1": "id1", "hostname2": "id1"}`,
+			redisClusterConfPath: "test_cluster.conf",
+			confContent: `
+56cac18e538888e2fb81b09b8491e819d2bda1e1 ip2:6379@16379,hostname2 master - 0 1747228909000 7 connected 0-5460
+d36dacb40728f82b6453a611941cded23915d24a ip1:6379@16379,hostname1 master,fail - 1747228909000 1747228908000 1 connected
+`,
+			expected: map[string][][]string{
+				"id1": {{"0", "5460"}},
+			},
+		},
 	}
 
 	for _, tt := range tests {
