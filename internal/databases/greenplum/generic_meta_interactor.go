@@ -113,7 +113,7 @@ func modifyBackupSentinel(ctx context.Context,
 }
 
 type IncrementDetailsFetcher struct {
-	ctx    context.Context
+	ctx    context.Context //nolint:containedctx // IncrementDetails.Fetch interface method carries no ctx
 	backup internal.Backup
 }
 
