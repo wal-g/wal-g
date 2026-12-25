@@ -531,6 +531,17 @@ func (h *DeleteHandler) BackupNamesBefore(target BackupObject, storageName strin
 	return result
 }
 
+// FirstNonPermanentBackup returns the non-permanent backup with the smallest name, or nil if there is none.
+func (h *DeleteHandler) FirstNonPermanentBackup() BackupObject {
+	var first BackupObject
+	for _, b := range h.backups {
+		if !h.isPermanent(deletionBackupObject{b}) && (first == nil || b.GetBackupName() < first.GetBackupName()) {
+			first = b
+		}
+	}
+	return first
+}
+
 // TODO: unit tests
 // Find all backups related to the target.
 // All delta backups with the same base backup are considered as related.

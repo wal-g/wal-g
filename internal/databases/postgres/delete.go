@@ -238,27 +238,22 @@ func getIncrementInfo(ctx context.Context, folder storage.Folder, object storage
 func (dh *DeleteHandler) HandleDeleteGarbage(ctx context.Context, args []string, confirm bool, deleteWithoutBackups bool) error {
 	predicate := ExtractDeleteGarbagePredicate(args)
 	folderFilter := func(string) bool { return true }
-	backupSelector := internal.NewOldestNonPermanentSelector(NewGenericMetaFetcher())
-	oldestBackup, err := backupSelector.Select(ctx, dh.Folder)
-	if err != nil {
-		if _, ok := err.(internal.NoBackupsFoundError); ok {
-			tracelog.InfoLogger.Println("Couldn't find any non-permanent backups in storage.")
-			if deleteWithoutBackups {
-				tracelog.InfoLogger.Println("Will delete garbage anyway.")
-				return dh.DeleteWhere(ctx, confirm, predicate, folderFilter)
-			}
-			tracelog.InfoLogger.Println("Not doing anything.")
-			return nil
+	firstBackup := dh.FirstNonPermanentBackup()
+	if firstBackup == nil {
+		tracelog.InfoLogger.Println("Couldn't find any non-permanent backups in storage.")
+		if deleteWithoutBackups {
+			tracelog.InfoLogger.Println("Will delete garbage anyway.")
+			return dh.DeleteWhere(ctx, confirm, predicate, folderFilter)
 		}
-		return err
+		tracelog.InfoLogger.Println("Not doing anything.")
+		return nil
 	}
 
-	target, err := dh.FindTargetByName(oldestBackup.Name)
-	if err != nil {
-		return err
-	}
-
-	return dh.DeleteBeforeTargetWhere(ctx, target, confirm, predicate, folderFilter)
+	// Objects are compared by name, so the boundary is the first backup by name, not by time:
+	// after pg_upgrade the new cluster starts again from timeline 1.
+	return dh.DeleteWhere(ctx, confirm, func(object storage.Object) bool {
+		return predicate(object) && timelineAndSegmentNoLess(object, firstBackup)
+	}, folderFilter)
 }
 
 // ExtractDeleteGarbagePredicate extracts delete modifier the "delete garbage" command
