@@ -53,6 +53,14 @@ func (mongodProcess *MongodProcess) GetHostWithPort() string {
 	return fmt.Sprintf("localhost:%d", mongodProcess.port)
 }
 
+// pid returns the OS process id of the started mongod, or 0 before Start.
+func (mongodProcess *MongodProcess) pid() int {
+	if mongodProcess.cmd == nil || mongodProcess.cmd.Process == nil {
+		return 0
+	}
+	return mongodProcess.cmd.Process.Pid
+}
+
 func (mongodProcess *MongodProcess) GetURI() string {
 	return "mongodb://" + mongodProcess.GetHostWithPort()
 }
@@ -98,6 +106,9 @@ func (mongodProcess *MongodProcess) start(ctx context.Context) (err error) {
 
 	errCtx, cancel := context.WithCancel(ctx)
 	mongodProcess.cmd = exec.CommandContext(errCtx, "mongod", cliArgs...)
+	// Ask the kernel to kill mongod if wal-g dies (salt timeout, OOM killer):
+	// otherwise the child outlives its supervisor and keeps the WiredTiger lock.
+	mongodProcess.setDeathSignal()
 
 	tracelog.InfoLogger.Printf("Starting mongod by command: %v", mongodProcess.cmd)
 	err = mongodProcess.cmd.Start()

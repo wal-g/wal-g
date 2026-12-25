@@ -42,6 +42,22 @@ type MongodService struct {
 	MongoClient *mongo.Client
 }
 
+const mongoConnectRetryBudgetSlack = time.Minute
+
+func mongoConnectElapsedBudget(timeout time.Duration) time.Duration {
+	return (mongoConnectRetries+1)*timeout + mongoConnectRetryBudgetSlack
+}
+
+func mongoConnectRetryOptions(maxElapsedTime time.Duration) []backoff.RetryOption {
+	return []backoff.RetryOption{
+		backoff.WithMaxElapsedTime(maxElapsedTime),
+		backoff.WithMaxTries(mongoConnectRetries + 1),
+		backoff.WithNotify(func(err error, duration time.Duration) {
+			tracelog.InfoLogger.Printf("Unable to connect due '%+v', next retry: %v", err, duration)
+		}),
+	}
+}
+
 func CreateMongodService(ctx context.Context, appName, mongodbURI string, timeout time.Duration) (*MongodService, error) {
 	mongoClient, err := backoff.Retry(ctx,
 		func() (*mongo.Client, error) {
@@ -61,10 +77,7 @@ func CreateMongodService(ctx context.Context, appName, mongodbURI string, timeou
 			}
 			return client, nil
 		},
-		backoff.WithMaxTries(mongoConnectRetries+1),
-		backoff.WithNotify(func(err error, duration time.Duration) {
-			tracelog.InfoLogger.Printf("Unable to connect due '%+v', next retry: %v", err, duration)
-		}),
+		mongoConnectRetryOptions(mongoConnectElapsedBudget(timeout))...,
 	)
 	if err != nil {
 		return nil, err
@@ -96,10 +109,7 @@ func CreateBackgroundMongodService(ctx context.Context, appName, mongodbURI stri
 			}
 			return client, nil
 		},
-		backoff.WithMaxTries(mongoConnectRetries+1),
-		backoff.WithNotify(func(err error, duration time.Duration) {
-			tracelog.InfoLogger.Printf("Unable to connect due '%+v', next retry: %v", err, duration)
-		}),
+		mongoConnectRetryOptions(backoff.DefaultMaxElapsedTime)...,
 	)
 	if err != nil {
 		return nil, err
