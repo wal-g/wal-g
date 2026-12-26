@@ -83,7 +83,8 @@ func TestDeletePolicySelection(t *testing.T) {
 		{"retain: {within: 1h}", nil, "no non-permanent"},
 		{"retain: {full: 7}", nil, "not enough"},
 		{"retain: {last: 7}", nil, "not enough"},
-		{"recovery_window: 500d", nil, "before recovery window"},
+		{"recovery_window: 500d", []string{}, ""},
+		{"recovery_window: 500d\nretain: {full: 7}", nil, "not enough"},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
 			policy, err := ParseRetentionPolicy(strings.NewReader("version: 1\n" + tc.rule))
@@ -103,4 +104,19 @@ func TestDeletePolicySelection(t *testing.T) {
 			require.Equal(t, tc.delete, p.TargetNames())
 		})
 	}
+}
+
+func TestDeletePolicyWindowWithoutAnchor(t *testing.T) {
+	policy, err := ParseRetentionPolicy(strings.NewReader("version: 1\nrecovery_window: 1d\nretain: {last: 1}"))
+	require.NoError(t, err)
+	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	p := &DeletionPlan{Backups: map[string]DeletionBackup{}}
+	for i, name := range []string{"permanent", "at-edge", "recent"} {
+		p.Backups[name] = DeletionBackup{Name: name, Permanent: i == 0, ProtectionKnown: true, DependenciesKnown: true,
+			FinishTime: now.Add(time.Duration(i-2) * 24 * time.Hour)}
+	}
+	require.NoError(t, p.applyRetentionPolicy(policy, now))
+	require.Empty(t, p.Selected)
+	require.Len(t, p.Warnings, 1)
+	require.Contains(t, p.Warnings[0], "no non-permanent backup finished before")
 }

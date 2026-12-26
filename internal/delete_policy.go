@@ -165,7 +165,7 @@ func (p *DeletionPlan) applyRetentionPolicy(policy RetentionPolicy, now time.Tim
 			ordinary = append(ordinary, b.Name)
 		}
 	}
-	if err := policy.selectOrdinary(p.Backups, ordinary, now, keep); err != nil {
+	if err := policy.selectOrdinary(p, ordinary, now, keep); err != nil {
 		return err
 	}
 
@@ -195,11 +195,12 @@ func (p *DeletionPlan) includePolicyAncestors(keep map[string]string, ordered []
 }
 
 // ordinary is sorted by decreasing finish time, with name as a stable tie breaker.
-func (p RetentionPolicy) selectOrdinary(backups map[string]DeletionBackup, ordinary []string,
+func (p RetentionPolicy) selectOrdinary(plan *DeletionPlan, ordinary []string,
 	now time.Time, keep map[string]string) error {
 	if len(ordinary) == 0 || len(ordinary) < p.last {
 		return fmt.Errorf("not enough non-permanent backups")
 	}
+	backups := plan.Backups
 	keepSince := func(edge time.Time, reason string) {
 		for _, name := range ordinary {
 			if backups[name].FinishTime.Before(edge) {
@@ -218,9 +219,13 @@ func (p RetentionPolicy) selectOrdinary(backups map[string]DeletionBackup, ordin
 		edge := now.Add(-p.window)
 		anchor := slices.IndexFunc(ordinary, func(name string) bool { return backups[name].FinishTime.Before(edge) })
 		if anchor < 0 {
-			return fmt.Errorf("no non-permanent backup finished before recovery window %s", edge.UTC())
+			// All ordinary backups are inside the window. Keep them and still validate their WAL boundaries.
+			plan.Warnings = append(plan.Warnings, fmt.Sprintf(
+				"recovery_window: no non-permanent backup finished before %s; keeping all backups and WAL", edge.UTC()))
+		} else {
+			edge = backups[ordinary[anchor]].FinishTime
 		}
-		keepSince(backups[ordinary[anchor]].FinishTime, "recovery_window")
+		keepSince(edge, "recovery_window")
 	}
 	p.keepCalendar(backups, ordinary, keep)
 	if !slices.ContainsFunc(ordinary, func(name string) bool { return keep[name] != "" }) {

@@ -738,18 +738,28 @@ ancestors of every retained backup, including permanent deltas.
 | `retain.within: 24h` | All backups finished at or after the cutoff, without an extra backup before it. |
 | `retain.full: 4` | The four newest full backups and everything since the oldest of them. |
 | `retain.last: 5` | The five newest backups, extending the range back to their required full backups. |
-| `retain.daily`, `weekly`, `monthly`, `yearly` | The newest backup in each of the last N non-empty UTC periods, including the current one. Weeks start on Monday (ISO). |
+| `retain.daily`, `weekly`, `monthly`, `yearly` | The newest backup in each of the last N non-empty UTC periods. The current period counts only if it has a non-permanent backup. Weeks start on Monday (ISO). |
 
 Specify version 1 and at least one rule. Counts are positive integers. Durations use
-1–99999 hours (`h`) or 24-hour days (`d`). A missing recovery-window anchor, too few
-backups for `full` or `last`, or a policy that would keep no ordinary backup stops deletion.
+1–99999 hours (`h`) or 24-hour days (`d`). The command fails if there are too few
+non-permanent backups for `full` or `last`, or if no non-permanent backup would remain.
 There is no force override.
+
+If no non-permanent backup finished strictly before the start of `recovery_window`,
+the window is not yet covered. Provided the other checks pass, WAL-G warns and
+exits successfully without deleting any backups or WAL, even with `--confirm`.
+This lets a scheduled policy run while a new cluster accumulates backup history.
 
 Use an isolated prefix for a single cluster and timeline. Select one destination with
 `--target-storage` or `WALG_TARGET_STORAGE` if several are configured. Run during a
 maintenance window without concurrent backups, restores, backup marking or deletions.
 The command takes no lock. It stops on unknown dependencies, protection, system
 identifier or required WAL boundaries.
+
+Each non-permanent backup needs a readable `metadata.json` with its protection
+status and finish time. A version 2 stop sentinel alone can establish protection
+only when it records a permanent backup. A later `backup-mark` can change the
+status in `metadata.json` without updating the sentinel.
 
 Preview lists the backup directory once and reads each published backup's sentinel
 and metadata. It may inspect conflicting unpublished prefixes. It does not connect

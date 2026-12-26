@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/wal-g/wal-g/internal"
@@ -52,7 +54,7 @@ func HandleDeletePolicy(ctx context.Context, root storage.Folder, destination st
 func checkPolicyCatalog(p *internal.DeletionPlan) error {
 	var systemID uint64
 	var timeline uint32
-	for name := range p.Backups {
+	for _, name := range slices.Sorted(maps.Keys(p.Backups)) {
 		b := p.Backups[name]
 		data := b.Metadata.(DeletionBackupMetadata)
 		if err := checkPolicyBackup(p, name, &data); err != nil {

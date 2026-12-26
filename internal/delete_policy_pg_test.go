@@ -73,6 +73,32 @@ func TestDeletePolicyPostgresPreviewAndApply(t *testing.T) {
 	require.NoError(t, postgres.HandleDeletePolicy(t.Context(), root, "default", policy, now, true))
 }
 
+func TestDeletePolicyPostgresWindowWithoutAnchor(t *testing.T) {
+	root := fs.NewFolder(t.TempDir(), "")
+	base := root.GetSubFolder(utility.BaseBackupPath)
+	wal := root.GetSubFolder(utility.WalPath)
+	old := putPGPolicy(t, root, 1, false)
+	latest := putPGPolicy(t, root, 2, false)
+	segment := postgres.WalSegmentNo(0).GetFilename(1)
+	recoveryPut(t, wal, segment, "older than either backup")
+	policy, err := internal.ParseRetentionPolicy(strings.NewReader("version: 1\nrecovery_window: 1d\nretain: {full: 1}"))
+	require.NoError(t, err)
+	for _, confirmed := range []bool{false, true} {
+		err = postgres.HandleDeletePolicy(t.Context(), policyPreviewFolder{root}, "default", policy, time.Unix(3, 0), confirmed)
+		require.NoError(t, err)
+		recoveryExists(t, wal, segment, true)
+		for _, name := range []string{old, latest} {
+			recoveryExists(t, base, name+utility.SentinelSuffix, true)
+			recoveryExists(t, base, name+"/metadata.json", true)
+		}
+	}
+	// Once both backups predate the window the newer one anchors it.
+	require.NoError(t, postgres.HandleDeletePolicy(t.Context(), root, "default", policy, time.Unix(86403, 0), true))
+	recoveryExists(t, base, old+utility.SentinelSuffix, false)
+	recoveryExists(t, base, latest+utility.SentinelSuffix, true)
+	recoveryExists(t, wal, segment, false)
+}
+
 func TestDeletePolicyPostgresRefusesUnsafeCatalog(t *testing.T) {
 	policy, err := internal.ParseRetentionPolicy(strings.NewReader("version: 1\nretain: {full: 1}"))
 	require.NoError(t, err)
@@ -101,7 +127,15 @@ func TestDeletePolicyPostgresRefusesUnsafeCatalog(t *testing.T) {
 			case "unpublished delta":
 				recoveryPut(t, base, latest+"_D_"+utility.StripWalFileName(old)+"/part", "in progress")
 			}
-			require.Error(t, postgres.HandleDeletePolicy(t.Context(), root, "default", policy, time.Unix(3, 0), true))
+			for _, confirmed := range []bool{false, true} {
+				err := postgres.HandleDeletePolicy(t.Context(), root, "default", policy, time.Unix(3, 0), confirmed)
+				require.Error(t, err)
+				if tc == "bad WAL boundary" {
+					var incomplete *internal.IncompleteDeletionError
+					require.ErrorAs(t, err, &incomplete)
+					require.ErrorContains(t, err, "WAL segment size")
+				}
+			}
 			for _, name := range []string{old, latest} {
 				recoveryExists(t, base, name+utility.SentinelSuffix, true)
 				recoveryExists(t, base, name+"/metadata.json", true)
@@ -111,13 +145,20 @@ func TestDeletePolicyPostgresRefusesUnsafeCatalog(t *testing.T) {
 }
 
 func TestDeletePolicyPostgresDelta(t *testing.T) {
-	for _, permanent := range []bool{false, true} {
-		t.Run(fmt.Sprintf("permanent=%t", permanent), func(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		permanentBase, permanentDelta bool
+	}{
+		{"ordinary", false, false},
+		{"permanent delta", false, true},
+		{"ordinary delta from permanent full", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			root := fs.NewFolder(t.TempDir(), "")
 			base := root.GetSubFolder(utility.BaseBackupPath)
 			wal := root.GetSubFolder(utility.WalPath)
 			old := putPGPolicy(t, root, 1, false)
-			parent := putPGPolicy(t, root, 2, false)
+			parent := putPGPolicy(t, root, 2, tc.permanentBase)
 			other := putPGPolicy(t, root, 3, false)
 			delta := "base_" + postgres.WalSegmentNo(4).GetFilename(1) + "_D_" + utility.StripWalFileName(parent)
 			start := 4*postgres.WalSegmentSize + 1
@@ -126,7 +167,7 @@ func TestDeletePolicyPostgresDelta(t *testing.T) {
 				start, start+5, parent, parent, 2*postgres.WalSegmentSize+1))
 			recoveryPut(t, base, delta+"/metadata.json", fmt.Sprintf(
 				`{"start_lsn":%d,"finish_lsn":%d,"finish_time":"1970-01-01T00:00:04Z","system_identifier":42,"is_permanent":%t}`,
-				start, start+5, permanent))
+				start, start+5, tc.permanentDelta))
 			for i := 1; i <= 5; i++ {
 				recoveryPut(t, wal, postgres.WalSegmentNo(i).GetFilename(1), "wal")
 			}
@@ -137,7 +178,8 @@ func TestDeletePolicyPostgresDelta(t *testing.T) {
 			recoveryExists(t, base, parent+utility.SentinelSuffix, true)
 			recoveryExists(t, base, delta+utility.SentinelSuffix, true)
 			// If the delta is permanent, the other full is the newest ordinary backup.
-			recoveryExists(t, base, other+utility.SentinelSuffix, permanent)
+			recoveryExists(t, base, other+utility.SentinelSuffix, tc.permanentDelta)
+			// Even a permanent parent of an ordinary delta needs the intervening WAL (segment 3).
 			for i := 1; i <= 5; i++ {
 				recoveryExists(t, wal, postgres.WalSegmentNo(i).GetFilename(1), i >= 2)
 			}
