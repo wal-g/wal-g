@@ -262,9 +262,9 @@ Run ``backup-push`` with the ``--count-journals`` flag to maintain a ``journal_<
 wal-g backup-push $PGDATA --count-journals
 ```
 
-Journal accounting is skipped for permanent backups (marked with ``--permanent``), since they are not expected to be removed and don't take part in WAL retention planning.
+Journal accounting is skipped for permanent backups (marked with ``--permanent``), since they are not expected to be removed.
 
-Currently, only ``delete target`` cleans up and re-merges the corresponding journal entry when a backup is removed this way; other ``delete`` modes (``before``, ``retain``, ``retain-after``, ``everything``, ``garbage``) leave existing journals untouched.
+``delete target`` and ``delete policy`` clean up the corresponding journal entry and update journal accounting. Other ``delete`` modes (``before``, ``retain``, ``retain-after``, ``everything``, ``garbage``) leave existing journals untouched.
 
 #### Remote backup
 
@@ -707,6 +707,60 @@ Name order differs from time order when backups of different clusters share one 
 ```bash
 wal-g delete retain FULL 5 --use-sentinel-time --confirm
 ```
+
+### ``delete policy`` (PostgreSQL)
+
+Use a separate YAML or JSON file to combine retention rules in a single deletion plan.
+For example, in `retention.yaml`:
+
+```yaml
+version: 1
+recovery_window: 14d
+retain:
+  full: 4
+  daily: 7
+  weekly: 5
+  monthly: 12
+```
+
+```bash
+wal-g delete policy --file retention.yaml           # preview KEEP, DELETE and the WAL boundary
+wal-g delete policy --file retention.yaml --confirm # recompute and execute
+```
+
+Rules **add** backups to the keep set. All use backup finish time. Permanent backups
+are always kept and never count towards a rule. WAL-G also keeps all incremental
+ancestors of every retained backup, including permanent deltas.
+
+| Rule | Non-permanent backups kept |
+| --- | --- |
+| `recovery_window: 14d` | The newest backup finished strictly before the start of the window, and all later backups. |
+| `retain.within: 24h` | All backups finished at or after the cutoff, without an extra backup before it. |
+| `retain.full: 4` | The four newest full backups and everything since the oldest of them. |
+| `retain.last: 5` | The five newest backups, extending the range back to their required full backups. |
+| `retain.daily`, `weekly`, `monthly`, `yearly` | The newest backup in each of the last N non-empty UTC periods, including the current one. Weeks start on Monday (ISO). |
+
+Specify version 1 and at least one rule. Counts are positive integers. Durations use
+1–99999 hours (`h`) or 24-hour days (`d`). A missing recovery-window anchor, too few
+backups for `full` or `last`, or a policy that would keep no ordinary backup stops deletion.
+There is no force override.
+
+Use an isolated prefix for a single cluster and timeline. Select one destination with
+`--target-storage` or `WALG_TARGET_STORAGE` if several are configured. Run during a
+maintenance window without concurrent backups, restores, backup marking or deletions.
+The command takes no lock. It stops on unknown dependencies, protection, system
+identifier or required WAL boundaries.
+
+Preview lists the backup directory once and reads each published backup's sentinel
+and metadata. It may inspect conflicting unpublished prefixes. It does not connect
+to PostgreSQL or list the WAL archive. When backups are selected, confirmation also
+lists target object versions, walks the WAL archive and updates journals (which may
+require a second WAL walk). With no targets it changes nothing.
+
+WAL-G protects the WAL range from the earliest required ordinary backup or ancestor
+onward, plus permanent backup intervals, history files and unknown timelines.
+Keeping an old monthly backup can therefore retain a long WAL history. The policy
+does not check for existing gaps in the archive or guarantee recovery to the present.
 
 ### ``delete garbage``
 
