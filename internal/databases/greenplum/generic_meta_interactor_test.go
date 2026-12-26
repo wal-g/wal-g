@@ -53,7 +53,6 @@ func TestFetch(t *testing.T) {
 		FinishTime:       date,
 		IsPermanent:      isPermanent,
 		IsIncremental:    false,
-		IncrementDetails: &internal.NopIncrementDetailsFetcher{},
 		UserData:         data,
 	}
 
