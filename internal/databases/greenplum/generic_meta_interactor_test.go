@@ -28,6 +28,7 @@ func TestFetch(t *testing.T) {
 	format := greenplum.MetadataDatetimeFormat
 	version := "version"
 	isPermanent := false
+	folder := testtools.MakeDefaultInMemoryStorageFolder()
 
 	testObject := greenplum.BackupSentinelDto{
 		RestorePoint:     nil,
@@ -53,11 +54,10 @@ func TestFetch(t *testing.T) {
 		FinishTime:       date,
 		IsPermanent:      isPermanent,
 		IsIncremental:    false,
-		IncrementDetails: &internal.NopIncrementDetailsFetcher{},
+		IncrementDetails: greenplum.NewIncrementDetailsFetcher(backupName, &testObject),
 		UserData:         data,
 	}
 
-	folder := testtools.MakeDefaultInMemoryStorageFolder()
 	_ = internal.UploadDto(t.Context(), folder, testObject, internal.SentinelNameFromBackup(backupName))
 	actualResult, err := greenplum.NewGenericMetaFetcher().Fetch(t.Context(), backupName, folder)
 

@@ -43,9 +43,13 @@ func NewDeleteHandler(ctx context.Context, folder storage.Folder, args DeleteArg
 	if err := internal.ValidateBackupDependencies(backupObjects); err != nil {
 		return nil, err
 	}
-	// todo better lessfunc
-	gpLessFunc := func(obj1, obj2 storage.Object) bool {
-		return obj1.GetLastModified().Before(obj2.GetLastModified())
+	gpLessFunc := func(object1, object2 storage.Object) bool {
+		time1, ok1 := utility.TryFetchTimeRFC3999(object1.GetName())
+		time2, ok2 := utility.TryFetchTimeRFC3999(object2.GetName())
+		if !ok1 || !ok2 {
+			return object2.GetLastModified().After(object1.GetLastModified())
+		}
+		return time1 < time2
 	}
 
 	permanentBackups, err := internal.GetPermanentBackupsChecked(ctx, folder.GetSubFolder(utility.BaseBackupPath),
@@ -58,7 +62,13 @@ func NewDeleteHandler(ctx context.Context, folder storage.Folder, args DeleteArg
 		permanentBackupNames = append(permanentBackupNames, name)
 	}
 	isPermanentFunc := func(obj storage.Object) bool {
-		return internal.IsPermanent(obj.GetName(), permanentBackups, BackupNameLength)
+		key := strings.TrimLeft(obj.GetName(), "/")
+		key = strings.TrimPrefix(key, utility.BaseBackupPath)
+
+		name := utility.StripLeftmostBackupName(key)
+		name = strings.TrimSuffix(name, RestorePointSuffix)
+
+		return permanentBackups[name]
 	}
 
 	return &DeleteHandler{
