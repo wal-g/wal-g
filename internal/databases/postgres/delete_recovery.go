@@ -159,6 +159,10 @@ var recoveryWALKey = regexp.MustCompile(`^([0-9A-F]{24})(_delta|_part)?(\.(lz4|l
 var recoveryBulkWALKey = regexp.MustCompile(`^([0-9A-F]{23})\.json$`)
 
 func PlanRecoveryWALs(ctx context.Context, p *internal.DeletionPlan) error {
+	return planRecoveryWALs(ctx, p, true)
+}
+
+func planRecoveryWALs(ctx context.Context, p *internal.DeletionPlan, listObjects bool) error {
 	retention := deletionWALRetention{knownTimelines: map[uint32]bool{}, segmentSize: WalSegmentSize}
 	retained := p.Retained()
 	for i := range retained {
@@ -174,6 +178,9 @@ func PlanRecoveryWALs(ctx context.Context, p *internal.DeletionPlan) error {
 	p.Details = append(p.Details, fmt.Sprintf("WALs retain segment %d and later, permanent intervals, history files and unknown timelines",
 		retention.cutoff))
 
+	if !listObjects {
+		return nil
+	}
 	return p.PlanObjects(ctx, "unneeded WALs and WAL metadata", p.Root.GetSubFolder(utility.WalPath), retention.eligible)
 }
 
