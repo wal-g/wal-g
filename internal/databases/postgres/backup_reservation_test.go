@@ -16,6 +16,7 @@ import (
 	"github.com/wal-g/wal-g/internal/multistorage/stats"
 	"github.com/wal-g/wal-g/pkg/storages/fs"
 	"github.com/wal-g/wal-g/pkg/storages/memory"
+	"github.com/wal-g/wal-g/pkg/storages/s3"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
 	"github.com/wal-g/wal-g/utility"
 	"golang.org/x/time/rate"
@@ -212,6 +213,11 @@ func TestBackupNameReservationUnsupportedDoesNotAccessStorage(t *testing.T) {
 	require.NoError(t, reserveBackupName(t.Context(), folder, utility.BaseBackupPath, reservationTestName))
 	folder = internal.NewLimitedFolder(folder, rate.NewLimiter(rate.Inf, 1))
 	require.NoError(t, reserveBackupName(t.Context(), folder, utility.BaseBackupPath, reservationTestName))
+	folder = internal.NewLimitedFolder(s3.NewFolder(nil, nil, "", &s3.Config{DisableConditionalPut: true}), rate.NewLimiter(rate.Inf, 1))
+	selected, err := multistorage.UseSpecificStorage(t.Context(), "default",
+		multistorage.NewFolder(map[string]storage.Folder{"default": folder}, stats.NewNopCollector([]string{"default"})))
+	require.NoError(t, err)
+	require.NoError(t, reserveBackupName(t.Context(), selected, utility.BaseBackupPath, reservationTestName))
 }
 
 func TestBackupNameReservationIndependentSegmentPrefixes(t *testing.T) {

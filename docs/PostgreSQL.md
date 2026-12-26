@@ -229,7 +229,9 @@ deletion. On a standby, retry after the restartpoint advances to a new WAL segme
 
 Upgrade all writers and cleanup jobs together. Exclude `backup_reservations/` from
 lifecycle deletion and routine cleanup. S3-compatible storage must support
-conditional writes.
+conditional writes (`If-None-Match: *`). For S3-compatible endpoints that do not
+implement conditional writes, set `WALG_S3_DISABLE_CONDITIONAL_PUT=true` to opt
+out of backup name reservations on that storage.
 
 When uploading backups to storage, the user should pass the Postgres data directory as an argument.
 
