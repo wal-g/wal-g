@@ -54,7 +54,7 @@ func TestFetch(t *testing.T) {
 		FinishTime:       date,
 		IsPermanent:      isPermanent,
 		IsIncremental:    false,
-		IncrementDetails: greenplum.NewIncrementDetailsFetcher(t.Context(), internal.Backup{Name: backupName, Folder: folder}),
+		IncrementDetails: greenplum.NewIncrementDetailsFetcher(backupName, &testObject),
 		UserData:         data,
 	}
 

@@ -55,7 +55,7 @@ func (mf GenericMetaFetcher) fetch(
 		StartTime:        sentinel.StartTime,
 		FinishTime:       sentinel.FinishTime,
 		IsPermanent:      sentinel.IsPermanent,
-		IncrementDetails: NewIncrementDetailsFetcher(ctx, backup),
+		IncrementDetails: NewIncrementDetailsFetcher(backupName, &sentinel),
 		UserData:         sentinel.UserData,
 	}, nil
 }
@@ -113,29 +113,22 @@ func modifyBackupSentinel(ctx context.Context,
 }
 
 type IncrementDetailsFetcher struct {
-	ctx    context.Context //nolint:containedctx // IncrementDetails.Fetch interface method carries no ctx
-	backup internal.Backup
+	backupName string
+	sentinel   *BackupSentinelDto
 }
 
-func NewIncrementDetailsFetcher(ctx context.Context, backup internal.Backup) *IncrementDetailsFetcher {
-	return &IncrementDetailsFetcher{ctx: ctx, backup: backup}
+func NewIncrementDetailsFetcher(backupName string, sentinel *BackupSentinelDto) *IncrementDetailsFetcher {
+	return &IncrementDetailsFetcher{backupName: backupName, sentinel: sentinel}
 }
 
 func (idf *IncrementDetailsFetcher) Fetch() (bool, internal.IncrementDetails, error) {
-	var sentinel BackupSentinelDto
-
-	err := idf.backup.FetchSentinel(idf.ctx, &sentinel)
-	if err != nil {
-		return false, internal.IncrementDetails{}, err
-	}
-
-	if !sentinel.IsIncremental() {
+	if !idf.sentinel.IsIncremental() {
 		return false, internal.IncrementDetails{}, nil
 	}
 
 	return true, internal.IncrementDetails{
-		IncrementFrom:     *sentinel.IncrementFrom,
-		IncrementFullName: *sentinel.IncrementFullName,
-		IncrementCount:    *sentinel.IncrementCount,
+		IncrementFrom:     *idf.sentinel.IncrementFrom,
+		IncrementFullName: *idf.sentinel.IncrementFullName,
+		IncrementCount:    *idf.sentinel.IncrementCount,
 	}, nil
 }
