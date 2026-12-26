@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,17 +80,22 @@ func policyFields(n *yaml.Node) (map[string]*yaml.Node, error) {
 
 func policyDuration(n *yaml.Node) (time.Duration, error) {
 	s := n.Value
-	unit := time.Hour
-	if strings.HasSuffix(s, "d") {
-		unit *= 24
+	invalid := fmt.Errorf("expected 1..99999 hours or days (e.g. 12h or 14d)")
+	if n.Kind != yaml.ScalarNode || n.Tag != "!!str" || len(s) < 2 || s[0] == '0' {
+		return 0, invalid
 	}
-	if n.Kind == yaml.ScalarNode && n.Tag == "!!str" && len(s) >= 2 && (strings.HasSuffix(s, "h") || strings.HasSuffix(s, "d")) {
-		count, err := strconv.ParseUint(s[:len(s)-1], 10, 32)
-		if err == nil && count > 0 && count <= 99999 {
-			return time.Duration(count) * unit, nil
-		}
+	count, err := strconv.ParseUint(s[:len(s)-1], 10, 32)
+	if err != nil || count > 99999 {
+		return 0, invalid
 	}
-	return 0, fmt.Errorf("expected 1..99999 hours or days (e.g. 12h or 14d)")
+	switch s[len(s)-1] {
+	case 'h':
+		return time.Duration(count) * time.Hour, nil
+	case 'd':
+		return time.Duration(count) * 24 * time.Hour, nil
+	default:
+		return 0, invalid
+	}
 }
 
 func (p *RetentionPolicy) parseRetain(n *yaml.Node) error {
@@ -126,7 +132,7 @@ func (p *RetentionPolicy) parseRetain(n *yaml.Node) error {
 
 // NewPolicyDeletionPlan discovers published backups without requiring explicit
 // deletion targets or cascading a target deletion to its descendants.
-func NewPolicyDeletionPlan(ctx context.Context, root storage.Folder, storageName string, load DeletionLoader,
+func NewPolicyDeletionPlan(ctx context.Context, root storage.Folder, storageName, backupPrefix string, load DeletionLoader,
 	policy RetentionPolicy, now time.Time) (*DeletionPlan, error) {
 	if err := multistorage.EnsureSingleStorageIsUsed(root); err != nil {
 		return nil, err
@@ -135,10 +141,47 @@ func NewPolicyDeletionPlan(ctx context.Context, root storage.Folder, storageName
 	if err := p.discoverBackups(ctx, nil, load, nil); err != nil {
 		return nil, err
 	}
+	if err := p.checkUnpublishedBackups(ctx, backupPrefix); err != nil {
+		return nil, err
+	}
 	if err := p.applyRetentionPolicy(policy, now); err != nil {
 		return nil, err
 	}
 	return p, nil
+}
+
+// A failed push and an interrupted deletion can both leave data without a
+// sentinel. Neither a writer's absence nor ownership follows from the name.
+func (p *DeletionPlan) checkUnpublishedBackups(ctx context.Context, prefix string) error {
+	var names []string
+	for _, folder := range p.uncheckedPrefixes {
+		name := path.Base(folder.GetPath())
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		hasPayload, err := recoveryPrefixHasPayload(ctx, folder)
+		if err != nil {
+			return err
+		}
+		if hasPayload {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	slices.Sort(names)
+	return fmt.Errorf("unpublished backup data in %q: check for active writers and missing sentinels; "+
+		"only for confirmed leftovers, preview delete target --allow-broken with the exact names", names)
+}
+
+type keepReasons map[string]string
+
+func (k keepReasons) add(name, reason string) {
+	if k[name] != "" {
+		k[name] += ", "
+	}
+	k[name] += reason
 }
 
 // applyRetentionPolicy selects the complement of the union of all keep rules.
@@ -149,15 +192,21 @@ func (p *DeletionPlan) applyRetentionPolicy(policy RetentionPolicy, now time.Tim
 	}
 	ordered := slices.Sorted(maps.Keys(p.Backups))
 	slices.SortStableFunc(ordered, func(a, b string) int { return p.Backups[b].FinishTime.Compare(p.Backups[a].FinishTime) })
-	keep := map[string]string{}
+	keep := keepReasons{}
 	var ordinary []string
 	for _, name := range ordered {
 		b := p.Backups[name]
 		if b.Problem != nil {
 			return fmt.Errorf("cannot evaluate %s: %w", b.Name, b.Problem)
 		}
-		if !b.ProtectionKnown || !b.DependenciesKnown || b.FinishTime.IsZero() || b.FinishTime.After(now) {
-			return fmt.Errorf("unknown protection, dependencies or invalid finish time for %s", b.Name)
+		if !b.ProtectionKnown || !b.DependenciesKnown {
+			return fmt.Errorf("unknown protection or dependencies for %s", b.Name)
+		}
+		if b.FinishTime.IsZero() {
+			return fmt.Errorf("missing finish time for %s", b.Name)
+		}
+		if b.FinishTime.After(now) {
+			return fmt.Errorf("backup %s finished at %s, after policy evaluation time %s", b.Name, b.FinishTime.UTC(), now.UTC())
 		}
 		if b.Permanent {
 			keep[b.Name] = "permanent"
@@ -183,7 +232,7 @@ func (p *DeletionPlan) applyRetentionPolicy(policy RetentionPolicy, now time.Tim
 	return nil
 }
 
-func (p *DeletionPlan) includePolicyAncestors(keep map[string]string, ordered []string) {
+func (p *DeletionPlan) includePolicyAncestors(keep keepReasons, ordered []string) {
 	for _, name := range ordered {
 		if keep[name] == "" {
 			continue
@@ -196,9 +245,9 @@ func (p *DeletionPlan) includePolicyAncestors(keep map[string]string, ordered []
 
 // ordinary is sorted by decreasing finish time, with name as a stable tie breaker.
 func (p RetentionPolicy) selectOrdinary(plan *DeletionPlan, ordinary []string,
-	now time.Time, keep map[string]string) error {
-	if len(ordinary) == 0 || len(ordinary) < p.last {
-		return fmt.Errorf("not enough non-permanent backups")
+	now time.Time, keep keepReasons) error {
+	if len(ordinary) == 0 {
+		return fmt.Errorf("no non-permanent backup for forward recovery")
 	}
 	backups := plan.Backups
 	keepSince := func(edge time.Time, reason string) {
@@ -206,12 +255,10 @@ func (p RetentionPolicy) selectOrdinary(plan *DeletionPlan, ordinary []string,
 			if backups[name].FinishTime.Before(edge) {
 				break
 			}
-			keep[name] = reason
+			keep.add(name, reason)
 		}
 	}
-	if err := p.keepCounts(backups, ordinary, keepSince); err != nil {
-		return err
-	}
+	p.keepCounts(plan, ordinary, keepSince)
 	if p.within > 0 {
 		keepSince(now.Add(-p.within), "within")
 	}
@@ -234,9 +281,16 @@ func (p RetentionPolicy) selectOrdinary(plan *DeletionPlan, ordinary []string,
 	return nil
 }
 
-func (p RetentionPolicy) keepCounts(backups map[string]DeletionBackup, ordinary []string,
-	keepSince func(time.Time, string)) error {
-	if p.last > 0 {
+func (p RetentionPolicy) keepCounts(plan *DeletionPlan, ordinary []string, keepSince func(time.Time, string)) {
+	backups := plan.Backups
+	insufficient := func(rule string, have, want int) {
+		plan.Warnings = append(plan.Warnings, fmt.Sprintf(
+			"retain.%s: only %d of %d required non-permanent backups; keeping all backups and WAL", rule, have, want))
+		keepSince(backups[ordinary[len(ordinary)-1]].FinishTime, rule)
+	}
+	if p.last > len(ordinary) {
+		insufficient("last", len(ordinary), p.last)
+	} else if p.last > 0 {
 		edge := backups[ordinary[p.last-1]].FinishTime
 		for _, name := range ordinary[:p.last] {
 			if base := backups[name].Base; base != "" && backups[base].FinishTime.Before(edge) {
@@ -258,23 +312,29 @@ func (p RetentionPolicy) keepCounts(backups map[string]DeletionBackup, ordinary 
 			}
 		}
 		if remaining > 0 {
-			return fmt.Errorf("not enough non-permanent full backups")
+			insufficient("full", p.full-remaining, p.full)
 		}
 	}
-	return nil
 }
 
-func (p RetentionPolicy) keepCalendar(backups map[string]DeletionBackup, ordinary []string, keep map[string]string) {
+func (p RetentionPolicy) keepCalendar(backups map[string]DeletionBackup, ordinary []string, keep keepReasons) {
 	for _, kind := range []string{"daily", "weekly", "monthly", "yearly"} {
 		remaining := p.calendar[kind]
 		var previous string
+		var newest time.Time
 		for _, name := range ordinary {
+			finish := backups[name].FinishTime
+			if finish.Equal(newest) {
+				keep.add(name, kind)
+				continue
+			}
 			if remaining == 0 {
 				break
 			}
-			period := policyPeriod(backups[name].FinishTime.UTC(), kind)
+			period := policyPeriod(finish.UTC(), kind)
 			if period != previous {
-				keep[name] = kind
+				keep.add(name, kind)
+				newest = finish
 				previous = period
 				remaining--
 			}

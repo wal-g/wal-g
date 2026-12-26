@@ -740,15 +740,16 @@ ancestors of every retained backup, including permanent deltas.
 | `retain.last: 5` | The five newest backups, extending the range back to their required full backups. |
 | `retain.daily`, `weekly`, `monthly`, `yearly` | The newest backup in each of the last N non-empty UTC periods. The current period counts only if it has a non-permanent backup. Weeks start on Monday (ISO). |
 
-Specify version 1 and at least one rule. Counts are positive integers. Durations use
-1–99999 hours (`h`) or 24-hour days (`d`). The command fails if there are too few
-non-permanent backups for `full` or `last`, or if no non-permanent backup would remain.
-There is no force override.
+Specify version 1 and at least one rule. Counts are positive decimal integers. Durations
+use 1–99999 hours (`h`) or 24-hour days (`d`). Do not use leading zeros. Finish-time
+ties at a cutoff or within a calendar period keep all tied backups. Preview shows
+the matching rules for each kept backup.
 
-If no non-permanent backup finished strictly before the start of `recovery_window`,
-the window is not yet covered. Provided the other checks pass, WAL-G warns and
-exits successfully without deleting any backups or WAL, even with `--confirm`.
-This lets a scheduled policy run while a new cluster accumulates backup history.
+At least one non-permanent backup must exist and remain. There is no force override.
+If there are too few backups for `full` or `last`, or none finished strictly before
+the start of `recovery_window`, WAL-G keeps **all** backups and WAL. Provided the
+other checks pass, it warns and exits successfully, even with `--confirm`. This lets
+a scheduled policy run while a new cluster accumulates backup history.
 
 Use an isolated prefix for a single cluster and timeline. Select one destination with
 `--target-storage` or `WALG_TARGET_STORAGE` if several are configured. Run during a
@@ -756,21 +757,54 @@ maintenance window without concurrent backups, restores, backup marking or delet
 The command takes no lock. It stops on unknown dependencies, protection, system
 identifier or required WAL boundaries.
 
+After promotion, the first backup on a new timeline will block policy deletion
+if any backup on the old timeline remains, including a permanent one. Pause the
+job, configure a separate prefix for new backups and WAL, and verify a new full
+backup before resuming the job there. Preserve the old prefix for restores that
+still need its history. The policy does not follow timeline branches.
+
 Each non-permanent backup needs a readable `metadata.json` with its protection
 status and finish time. A version 2 stop sentinel alone can establish protection
 only when it records a permanent backup. A later `backup-mark` can change the
 status in `metadata.json` without updating the sentinel.
 
-Preview lists the backup directory once and reads each published backup's sentinel
-and metadata. It may inspect conflicting unpublished prefixes. It does not connect
-to PostgreSQL or list the WAL archive. When backups are selected, confirmation also
-lists target object versions, walks the WAL archive and updates journals (which may
-require a second WAL walk). With no targets it changes nothing.
+The configured WAL segment size (`WALG_PG_WAL_SIZE`, in MiB) must agree with the
+recorded WAL boundaries of every backup, including deletion targets. At least one
+backup must identify the size unambiguously. This allows backups in segment zero
+whose boundaries alone match several sizes.
+
+Preview does not connect to PostgreSQL or list the WAL archive. It lists the backup
+directory once (a few entries per backup) and reads each published backup's sentinel
+and metadata. For each unpublished `base_*` prefix, it looks for the first object,
+including versions. Empty directories are harmless.
+
+With targets, confirmation also lists the backup directory for object versions,
+journals and sentinel removal verification. It walks each target's payload versions
+once and checks that none remain after deletion. It scans the entire WAL archive
+once (potentially millions of keys), and possibly again for journal accounting.
+With no targets it changes nothing, even if an earlier run left WAL cleanup unfinished.
 
 WAL-G protects the WAL range from the earliest required ordinary backup or ancestor
 onward, plus permanent backup intervals, history files and unknown timelines.
 Keeping an old monthly backup can therefore retain a long WAL history. The policy
 does not check for existing gaps in the archive or guarantee recovery to the present.
+
+#### Interrupted deletion and unpublished backups
+
+Save the deletion inventory, including the storage, prefix and exact target names.
+Deletion removes sentinels before backup data. After an interruption, a non-empty
+backup prefix without a sentinel can also be an active upload or a backup with a
+lost sentinel. Both preview and confirmation stop and list these names. WAL-G does
+not automatically resume deletion.
+
+First rule out active writers and check whether a missing sentinel should be
+recovered. Only for verified leftovers, preview cleanup on the **same storage and
+prefix** with `wal-g delete target --allow-broken <exact-backup-name> ...`.
+This separate command can delete permanent backups and known dependents. Check
+the entire inventory and warnings before adding `--confirm`. For an interruption
+during WAL cleanup, preview the saved targets with `--delete-unused-logs` as well.
+Cleanup may defer WAL deletion if the remaining boundaries are unclear. Rerun the
+policy preview after cleanup.
 
 ### ``delete garbage``
 

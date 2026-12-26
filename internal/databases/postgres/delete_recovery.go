@@ -159,14 +159,16 @@ var recoveryWALKey = regexp.MustCompile(`^([0-9A-F]{24})(_delta|_part)?(\.(lz4|l
 var recoveryBulkWALKey = regexp.MustCompile(`^([0-9A-F]{23})\.json$`)
 
 func PlanRecoveryWALs(ctx context.Context, p *internal.DeletionPlan) error {
-	return planRecoveryWALs(ctx, p, true)
+	return planRecoveryWALs(ctx, p, true, 0)
 }
 
-func planRecoveryWALs(ctx context.Context, p *internal.DeletionPlan, listObjects bool) error {
+// verifiedSize is nonzero only after policy deletion has validated the entire
+// single-cluster catalog. Recovery deletion must validate each survivor separately.
+func planRecoveryWALs(ctx context.Context, p *internal.DeletionPlan, listObjects bool, verifiedSize uint64) error {
 	retention := deletionWALRetention{knownTimelines: map[uint32]bool{}, segmentSize: WalSegmentSize}
 	retained := p.Retained()
 	for i := range retained {
-		if err := retention.retainBackup(p, &retained[i]); err != nil {
+		if err := retention.retainBackup(p, &retained[i], verifiedSize); err != nil {
 			p.Defer(err.Error())
 			return nil
 		}
@@ -197,7 +199,7 @@ type deletionWALRetention struct {
 	segmentSize    uint64
 }
 
-func (r *deletionWALRetention) retainBackup(p *internal.DeletionPlan, b *internal.DeletionBackup) error {
+func (r *deletionWALRetention) retainBackup(p *internal.DeletionPlan, b *internal.DeletionBackup, verifiedSize uint64) error {
 	data, ok := b.Metadata.(DeletionBackupMetadata)
 	if !ok || !data.LogsKnown {
 		return fmt.Errorf("WALs retained: unknown recovery/protection metadata for %s", b.Name)
@@ -205,7 +207,7 @@ func (r *deletionWALRetention) retainBackup(p *internal.DeletionPlan, b *interna
 	if err := p.CheckRetainedAncestry(*b); err != nil {
 		return fmt.Errorf("WALs retained: %w", err)
 	}
-	size, err := deletionWALSegmentSize(b.Name, &data.Sentinel)
+	size, err := deletionWALSegmentSize(b.Name, &data.Sentinel, verifiedSize)
 	if err != nil {
 		return fmt.Errorf("WALs retained: WAL segment size for %s: %w", b.Name, err)
 	}
@@ -303,12 +305,27 @@ func deletionStartWAL(name string, s *BackupSentinelDto) string {
 	return utility.StripWalFileName(name)
 }
 
-func deletionWALSegmentSize(name string, s *BackupSentinelDto) (uint64, error) {
+func deletionWALSegmentSize(name string, s *BackupSentinelDto, verifiedSize uint64) (uint64, error) {
+	if verifiedSize != 0 {
+		return verifiedSize, nil
+	}
+	sizes := deletionWALSegmentSizes(name, s)
+	switch len(sizes) {
+	case 0:
+		return 0, errors.New("missing or inconsistent recorded WAL boundaries")
+	case 1:
+		return sizes[0], nil
+	default:
+		return 0, errors.New("ambiguous recorded WAL boundaries")
+	}
+}
+
+func deletionWALSegmentSizes(name string, s *BackupSentinelDto) []uint64 {
 	boundaries := []struct {
 		name string
 		lsn  *LSN
 	}{{deletionStartWAL(name, s), s.BackupStartLSN}, {s.EndWalFileName, s.BackupFinishLSN}}
-	var size uint64
+	var sizes []uint64
 	for candidate := uint64(1 << 20); candidate <= 1<<30; candidate <<= 1 {
 		matches, recorded := true, false
 		for _, boundary := range boundaries {
@@ -323,16 +340,10 @@ func deletionWALSegmentSize(name string, s *BackupSentinelDto) (uint64, error) {
 			}
 		}
 		if matches && recorded {
-			if size != 0 {
-				return 0, errors.New("ambiguous recorded WAL boundaries")
-			}
-			size = candidate
+			sizes = append(sizes, candidate)
 		}
 	}
-	if size == 0 {
-		return 0, errors.New("missing or inconsistent recorded WAL boundaries")
-	}
-	return size, nil
+	return sizes
 }
 
 func parseDeletionWALFilename(name string, segmentSize uint64) (uint32, uint64, error) {
