@@ -531,7 +531,6 @@ func (h *DeleteHandler) BackupNamesBefore(target BackupObject, storageName strin
 	return result
 }
 
-// TODO: unit tests
 // Find all backups related to the target.
 // All delta backups with the same base backup are considered as related.
 func (h *DeleteHandler) findRelatedBackups(target BackupObject) []BackupObject {

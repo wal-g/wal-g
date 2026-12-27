@@ -593,3 +593,105 @@ func TestFindDependantBackupsReturnsEachBackupOnce(t *testing.T) {
 
 	assert.ElementsMatch(t, []string{"base_001", "base_002_D_001"}, dependantBackupNames(t, handler, target))
 }
+
+func relatedBackupNames(t *testing.T, handler *DeleteHandler, target BackupObject) []string {
+	t.Helper()
+	backups := handler.findRelatedBackups(target)
+	names := make([]string, 0, len(backups))
+	for _, backup := range backups {
+		require.Equal(t, target.GetStorage(), backup.GetStorage(),
+			"%s belongs to another storage", backup.GetBackupName())
+		names = append(names, backup.GetBackupName())
+	}
+	return names
+}
+
+func TestFindRelatedBackups(t *testing.T) {
+	backups := []BackupObject{
+		newFullTestBackup("default", "base_001"),
+		newDeltaTestBackup("default", "base_002_D_001", "base_001", "base_001"),
+		newDeltaTestBackup("default", "base_003_D_002", "base_001", "base_002_D_001"),
+		newDeltaTestBackup("default", "base_004_D_001", "base_001", "base_001"),
+		newFullTestBackup("default", "base_005"),
+		newDeltaTestBackup("default", "base_006_D_005", "base_005", "base_005"),
+		newFullTestBackup("default", "base_007"),
+		newDeltaTestBackup("default", "base_009_D_008", "base_008", "base_008"),
+		newDeltaTestBackup("default", "base_010_D_009", "base_008", "base_009_D_008"),
+	}
+	byName := map[string]BackupObject{}
+	for _, backup := range backups {
+		byName[backup.GetBackupName()] = backup
+	}
+
+	testCases := []struct {
+		name     string
+		target   BackupObject
+		expected []string
+	}{
+		{
+			name:     "full backup without increments",
+			target:   byName["base_007"],
+			expected: []string{"base_007"},
+		},
+		{
+			name:     "full backup with increments",
+			target:   byName["base_001"],
+			expected: []string{"base_001", "base_002_D_001", "base_003_D_002", "base_004_D_001"},
+		},
+		{
+			name:     "delta includes base backup and sibling deltas",
+			target:   byName["base_003_D_002"],
+			expected: []string{"base_001", "base_002_D_001", "base_003_D_002", "base_004_D_001"},
+		},
+		{
+			name:     "delta with missing base backup returns deltas with same base",
+			target:   byName["base_010_D_009"],
+			expected: []string{"base_009_D_008", "base_010_D_009"},
+		},
+		{
+			name:     "unrelated target not in handler returns empty",
+			target:   newFullTestBackup("default", "base_999"),
+			expected: []string{},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := CreateMockDeleteHandler(backups, nil)
+
+			assert.ElementsMatch(t, tc.expected, relatedBackupNames(t, handler, tc.target))
+		})
+	}
+}
+
+func TestFindRelatedBackupsIgnoresOtherStorages(t *testing.T) {
+	s1Full := newFullTestBackup("s1", "base_001")
+	s1Delta := newDeltaTestBackup("s1", "base_002_D_001", "base_001", "base_001")
+	s2Full := newFullTestBackup("s2", "base_001")
+	s2Delta := newDeltaTestBackup("s2", "base_003_D_002", "base_001", "base_002_D_001")
+	backups := []BackupObject{
+		s1Full,
+		s1Delta,
+		s2Full,
+		newDeltaTestBackup("s2", "base_002_D_001", "base_001", "base_001"),
+		s2Delta,
+	}
+
+	testCases := []struct {
+		name     string
+		target   BackupObject
+		expected []string
+	}{
+		{"full backup in s1", s1Full, []string{"base_001", "base_002_D_001"}},
+		{"delta in s1", s1Delta, []string{"base_001", "base_002_D_001"}},
+		{"delta in s2", s2Delta, []string{"base_001", "base_002_D_001", "base_003_D_002"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := CreateMockDeleteHandler(backups, nil)
+
+			assert.ElementsMatch(t, tc.expected, relatedBackupNames(t, handler, tc.target))
+		})
+	}
+}
