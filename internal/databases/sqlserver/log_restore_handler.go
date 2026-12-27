@@ -76,6 +76,7 @@ func HandleLogRestore(ctx context.Context, backupName string, untilTS string, db
 				dbname,
 				fromname,
 				stopAt,
+				sentinel.StopLocalTime,
 				prevBackupFinishdate)
 			if err != nil {
 				return err
@@ -102,6 +103,7 @@ func restoreSingleLog(ctx context.Context,
 	dbname string,
 	fromname string,
 	stopAt time.Time,
+	backupStopTime time.Time,
 	prevBackupFinishDate time.Time,
 ) (finishDate time.Time, done bool, err error) {
 	baseURL := getLogBackupURL(logBackupName, fromname)
@@ -121,6 +123,9 @@ func restoreSingleLog(ctx context.Context,
 	if err != nil {
 		return prevBackupFinishDate, false, err
 	}
+	// prevBackupFinishDate can be in another offset (DST, time zone change), so it is compared with
+	// stopAt only if stopAt is also before the end of the base backup, which the sentinel has as a moment
+	beforeBackupStop := stopAt.Before(backupStopTime)
 	stopAt = toServerTime(stopAt, offset)
 	applied, err := IsLogAlreadyApplied(ctx, db, dbname, logBackupFileProperties[0])
 	if err != nil {
@@ -131,7 +136,7 @@ func restoreSingleLog(ctx context.Context,
 		finishDate = logBackupFileProperties[0].BackupFinishDate
 		return finishDate, !finishDate.Before(stopAt), err
 	}
-	if !prevBackupFinishDate.Before(stopAt) {
+	if beforeBackupStop && !prevBackupFinishDate.Before(stopAt) {
 		tracelog.InfoLogger.Printf("Log Restore operation is inapplicable. STOPAT point left behind.")
 		return prevBackupFinishDate, true, err
 	}
