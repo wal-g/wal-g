@@ -52,8 +52,8 @@ func extractPgControlData(pgControlReader io.Reader) (*PgControlData, error) {
 	systemID := binary.LittleEndian.Uint64(bytes[0:8])
 	checkpointLSN := LSN(binary.LittleEndian.Uint64(bytes[32:40]))
 	pgControlVersion := binary.LittleEndian.Uint32(bytes[8:12])
-	currentTimeline := uint32(0)
 
+	var currentTimeline uint32
 	if pgControlVersion < 1100 {
 		currentTimeline = binary.LittleEndian.Uint32(bytes[56:60])
 	} else {

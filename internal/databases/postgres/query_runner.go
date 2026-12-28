@@ -756,7 +756,7 @@ func (queryRunner *PgQueryRunner) processTables(ctx context.Context, conn *pgx.C
 		process(relFileNode, oid, tableName, namespaceName, parentTableName.String)
 	}
 
-	return nil
+	return errors.Wrap(rows.Err(), "QueryRunner GetTables: reading rows failed")
 }
 
 // GetDataChecksums checks if data checksums are enabled

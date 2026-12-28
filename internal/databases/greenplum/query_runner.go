@@ -363,33 +363,23 @@ func (queryRunner *GpQueryRunner) FetchAOStorageMetadata(ctx context.Context,
 	relStorageMap := make(ao.RelFileStorageMap)
 
 	for aoSegTableFqn, row := range relPgClassInfo {
-		var queryFunc func() (pgx.Rows, error)
+		var query string
+		var args []any
 		switch row.storage {
 		case ao.AppendOptimized:
-			queryFunc = func() (pgx.Rows, error) {
-				query, err := queryRunner.buildAOMetadataQuery(aoSegTableFqn)
-				if err != nil {
-					return nil, err
-				}
-
-				return conn.Query(ctx, query)
-			}
+			query, err = queryRunner.buildAOMetadataQuery(aoSegTableFqn)
 		case ao.ColumnOriented:
-			queryFunc = func() (pgx.Rows, error) {
-				query, err := queryRunner.buildAOCSMetadataQuery()
-				if err != nil {
-					return nil, err
-				}
-
-				return conn.Query(ctx, query, row.oid)
-			}
+			query, err = queryRunner.buildAOCSMetadataQuery()
+			args = []any{row.oid}
 		default:
 			tracelog.WarningLogger.Printf("Unexpected relation storage type %c for relfilenode %d in database %s",
 				row.storage, row.relFileNodeID, dbInfo.Name)
 			continue
 		}
 
-		err = loadStorageMetadata(relStorageMap, dbInfo, queryFunc, aoSegTableFqn, relPgClassInfo)
+		if err == nil {
+			err = loadStorageMetadata(ctx, conn, relStorageMap, dbInfo, row, query, args...)
+		}
 		if err != nil {
 			tracelog.WarningLogger.Printf("failed to fetch the AOCS storage metadata: %v\n", err)
 		}
@@ -398,9 +388,9 @@ func (queryRunner *GpQueryRunner) FetchAOStorageMetadata(ctx context.Context,
 	return relStorageMap, nil
 }
 
-func loadStorageMetadata(relStorageMap ao.RelFileStorageMap, dbInfo postgres.PgDatabaseInfo,
-	queryFn func() (pgx.Rows, error), aoSegTableFqn string, relPgClassInfo map[string]aoRelPgClassInfo) error {
-	rows, err := queryFn()
+func loadStorageMetadata(ctx context.Context, conn *pgx.Conn, relStorageMap ao.RelFileStorageMap,
+	dbInfo postgres.PgDatabaseInfo, cInfo aoRelPgClassInfo, query string, args ...any) error {
+	rows, err := conn.Query(ctx, query, args...)
 	if err != nil {
 		return errors.Wrap(err, "storage metadata query failed")
 	}
@@ -415,7 +405,6 @@ func loadStorageMetadata(relStorageMap ao.RelFileStorageMap, dbInfo postgres.PgD
 			tracelog.WarningLogger.Printf("failed to parse query result: %v\n", err.Error())
 		}
 
-		cInfo := relPgClassInfo[aoSegTableFqn]
 		relFileLoc := walparser.NewBlockLocation(walparser.Oid(cInfo.spcNode), dbInfo.Oid, walparser.Oid(cInfo.relFileNodeID), uint32(segNo))
 		// if tablespace id is zero, use the default database tablespace id
 		if relFileLoc.RelationFileNode.SpcNode == walparser.Oid(0) {

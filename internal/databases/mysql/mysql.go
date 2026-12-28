@@ -78,7 +78,7 @@ func getMySQLFlavor(conn *client.Conn) (string, error) {
 }
 
 func getMySQLGTIDExecuted(conn *client.Conn, flavor string) (gomysql.GTIDSet, error) {
-	query := ""
+	var query string
 	switch flavor {
 	case gomysql.MySQLFlavor:
 		query = "SELECT @@global.gtid_executed"
@@ -114,7 +114,7 @@ func getMySQLGTIDPurged(conn *client.Conn, flavor string) (gomysql.GTIDSet, erro
 }
 
 func getServerUUID(conn *client.Conn, flavor string) (string, error) {
-	query := ""
+	var query string
 	switch flavor {
 	case gomysql.MySQLFlavor:
 		query = "SELECT @@server_uuid"
