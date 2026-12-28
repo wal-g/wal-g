@@ -22,3 +22,14 @@ func TestRecoveryArgumentsRequireExplicitNames(t *testing.T) {
 	cmd.Flags().String(internal.DeleteTargetUserDataFlag, "data", "")
 	require.Error(t, o.Validate(cmd, []string{"B1"}, cobra.ExactArgs(1)))
 }
+
+func TestDeleteRetainArguments(t *testing.T) {
+	cmd := &cobra.Command{}
+	for _, args := range [][]string{{"3"}, {"FULL", "3"}, {"FIND_FULL", "3"}} {
+		require.NoError(t, internal.DeleteRetainArgsValidator(cmd, args), args)
+	}
+	// An unknown modifier must not run as FIND_FULL, which can delete more than FULL.
+	for _, args := range [][]string{{}, {"full", "3"}, {"3", "1"}, {"FULL", "3", "1"}, {"FULL"}, {"FULL", "0"}} {
+		require.Error(t, internal.DeleteRetainArgsValidator(cmd, args), args)
+	}
+}

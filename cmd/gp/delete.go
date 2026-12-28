@@ -35,6 +35,7 @@ var deleteRetainCmd = &cobra.Command{
 	Use:       internal.DeleteRetainUsageExample, // TODO : improve description
 	Example:   internal.DeleteRetainExamples,
 	ValidArgs: internal.StringModifiers,
+	Args:      internal.DeleteRetainArgsValidator,
 	Run:       runDeleteRetain,
 }
 

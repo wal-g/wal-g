@@ -780,6 +780,10 @@ func DeleteEverythingArgsValidator(cmd *cobra.Command, args []string) error {
 }
 
 func DeleteRetainArgsValidator(cmd *cobra.Command, args []string) error {
+	err := DeleteArgsValidator(args, StringModifiers, 1, 2)
+	if err != nil {
+		return err
+	}
 	_, retentionStr := ExtractDeleteModifierFromArgs(args)
 	retentionNumber, err := strconv.Atoi(retentionStr)
 	if err != nil {
