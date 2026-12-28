@@ -66,21 +66,11 @@ func FetchStorageMetadata(ctx context.Context, conn *pgx.Conn, dbInfo postgres.P
 }
 
 func fetchPaxRelations(ctx context.Context, conn *pgx.Conn) ([]paxRelation, error) {
-	rows, err := conn.Query(ctx, paxRelationsQuery)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []paxRelation
-	for rows.Next() {
-		var r paxRelation
-		if err := rows.Scan(&r.oid, &r.relMd5, &r.relfilenode, &r.spcNode, &r.auxTableFqn); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	rows, _ := conn.Query(ctx, paxRelationsQuery)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (r paxRelation, err error) {
+		err = row.Scan(&r.oid, &r.relMd5, &r.relfilenode, &r.spcNode, &r.auxTableFqn)
+		return r, err
+	})
 }
 
 func fetchPaxBlocks(ctx context.Context, conn *pgx.Conn, dbInfo postgres.PgDatabaseInfo,

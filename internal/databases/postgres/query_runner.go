@@ -202,7 +202,12 @@ func (queryRunner *PgQueryRunner) buildGetParameter() string {
 // buildGetPhysicalSlotInfo formats a query to get info on a Physical Replication Slot
 // TODO: Unittest
 func (queryRunner *PgQueryRunner) buildGetPhysicalSlotInfo() string {
-	return "select active, restart_lsn from pg_catalog.pg_replication_slots where slot_name OPERATOR(pg_catalog.=) $1"
+	walStatus := "wal_status"
+	if queryRunner.Version < 130000 {
+		walStatus = "NULL::text"
+	}
+	return "select active, restart_lsn, " + walStatus +
+		" from pg_catalog.pg_replication_slots where slot_name OPERATOR(pg_catalog.=) $1"
 }
 
 // Retrieve PostgreSQL numeric version
@@ -290,35 +295,20 @@ func (queryRunner *PgQueryRunner) StopBackup(ctx context.Context) (label string,
 		}
 	}
 
-	conn := queryRunner.Connection
-
-	tx, err := conn.Begin(cleanupCtx)
-	if err != nil {
-		return "", "", "", errors.Wrap(err, "QueryRunner StopBackup: transaction begin failed")
-	}
-	defer func() {
-		// ignore the possible error, it's ok
-		_ = tx.Rollback(cleanupCtx)
-	}()
-
-	_, err = tx.Exec(cleanupCtx, fmt.Sprintf("SET statement_timeout=%d;", queryRunner.stopBackupTimeout.Milliseconds()))
-	if err != nil {
-		return "", "", "", errors.Wrap(err, "QueryRunner StopBackup: failed setting statement timeout in transaction")
-	}
-
 	stopBackupQuery, err := queryRunner.BuildStopBackup()
 	if err != nil {
 		return "", "", "", errors.Wrap(err, "QueryRunner StopBackup: Building stop backup query failed")
 	}
 
-	err = tx.QueryRow(cleanupCtx, stopBackupQuery).Scan(&label, &offsetMap, &lsnStr)
+	err = pgx.BeginFunc(cleanupCtx, queryRunner.Connection, func(tx pgx.Tx) error {
+		_, err := tx.Exec(cleanupCtx, fmt.Sprintf("SET statement_timeout=%d;", queryRunner.stopBackupTimeout.Milliseconds()))
+		if err != nil {
+			return errors.Wrap(err, "failed setting statement timeout in transaction")
+		}
+		return errors.Wrap(tx.QueryRow(cleanupCtx, stopBackupQuery).Scan(&label, &offsetMap, &lsnStr), "stop backup failed")
+	})
 	if err != nil {
-		return "", "", "", errors.Wrap(err, "QueryRunner StopBackup: stop backup failed")
-	}
-
-	err = tx.Commit(cleanupCtx)
-	if err != nil {
-		return "", "", "", errors.Wrap(err, "QueryRunner StopBackup: commit failed")
+		return "", "", "", errors.Wrap(err, "QueryRunner StopBackup")
 	}
 
 	return label, offsetMap, lsnStr, nil
@@ -409,30 +399,12 @@ func (queryRunner *PgQueryRunner) GetDatabaseInfos(ctx context.Context) ([]PgDat
 		return nil, errors.Wrap(err, "QueryRunner GetDatabases: Building db names query failed")
 	}
 
-	rows, err := conn.Query(ctx, getDBInfoQuery)
-	if err != nil {
-		return nil, errors.Wrap(err, "QueryRunner GetDatabases: pg_database query failed")
-	}
-
-	defer rows.Close()
-	databases := make([]PgDatabaseInfo, 0)
-	for rows.Next() {
-		dbInfo := PgDatabaseInfo{}
-		var dbOid uint32
-		var dbTblSpcOid uint32
-		if err := rows.Scan(&dbOid, &dbInfo.Name, &dbTblSpcOid); err != nil {
-			tracelog.WarningLogger.Printf("GetStatistics:  %v\n", err.Error())
-		}
-		dbInfo.Oid = walparser.Oid(dbOid)
-		dbInfo.TblSpcOid = walparser.Oid(dbTblSpcOid)
-		databases = append(databases, dbInfo)
-	}
-
-	if rows.Err() != nil {
-		return nil, rows.Err()
-	}
-
-	return databases, nil
+	rows, _ := conn.Query(ctx, getDBInfoQuery)
+	databases, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (db PgDatabaseInfo, err error) {
+		err = row.Scan(&db.Oid, &db.Name, &db.TblSpcOid)
+		return db, err
+	})
+	return databases, errors.Wrap(err, "QueryRunner GetDatabases: pg_database query failed")
 }
 
 // GetParameter reads a Postgres setting
@@ -483,17 +455,24 @@ func (queryRunner *PgQueryRunner) GetPhysicalSlotInfo(ctx context.Context, slotN
 	defer queryRunner.Mu.Unlock()
 
 	var active bool
-	var restartLSN string
+	var restartLSN, walStatus pgtype.Text
 
 	conn := queryRunner.Connection
-	err := conn.QueryRow(ctx, queryRunner.buildGetPhysicalSlotInfo(), slotName).Scan(&active, &restartLSN)
+	err := conn.QueryRow(ctx, queryRunner.buildGetPhysicalSlotInfo(), slotName).Scan(&active, &restartLSN, &walStatus)
 	if err == pgx.ErrNoRows {
 		// slot does not exist.
 		return PhysicalSlot{Name: slotName}, nil
 	} else if err != nil {
 		return PhysicalSlot{Name: slotName}, err
 	}
-	return NewPhysicalSlot(slotName, true, active, restartLSN)
+	if walStatus.String == "lost" {
+		return PhysicalSlot{Name: slotName}, errors.Errorf("replication slot %s was invalidated, recreate it", slotName)
+	}
+	if !restartLSN.Valid {
+		// slot has not reserved WAL yet
+		return PhysicalSlot{Name: slotName, Exists: true, Active: active}, nil
+	}
+	return NewPhysicalSlot(slotName, true, active, restartLSN.String)
 }
 
 // tablespace map does not exist in < 9.6

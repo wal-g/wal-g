@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -50,7 +51,6 @@ func (err genericWalReceiveError) Error() string {
 // HandleWALReceive is invoked to receive wal with a replication connection and push
 func HandleWALReceive(ctx context.Context, uploader *WalUploader) {
 	// Connect to postgres.
-	var XLogPos pglogrepl.LSN
 	var segment *WalSegment
 
 	uploader.ChangeDirectory(utility.WalPath)
@@ -66,15 +66,13 @@ func HandleWALReceive(ctx context.Context, uploader *WalUploader) {
 	sysident, err := pglogrepl.IdentifySystem(ctx, conn)
 	tracelog.ErrorLogger.FatalOnError(err)
 
-	if slot.Exists {
-		XLogPos = slot.RestartLSN
-	} else {
+	if !slot.Exists {
 		tracelog.InfoLogger.Println("Trying to create the replication slot")
 		_, err = pglogrepl.CreateReplicationSlot(ctx, conn, slot.Name, "",
 			pglogrepl.CreateReplicationSlotOptions{Mode: pglogrepl.PhysicalReplication})
 		tracelog.ErrorLogger.FatalOnError(err)
-		XLogPos = sysident.XLogPos
 	}
+	XLogPos := cmp.Or(slot.RestartLSN, sysident.XLogPos)
 
 	// Get timeline for XLogPos from historyfile with helper function
 	timeline, err := getStartTimeline(ctx, conn, uploader, uint32(sysident.Timeline), XLogPos)
