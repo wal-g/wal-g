@@ -130,7 +130,8 @@ func (e replayAttemptExecutor) run(
 	select {
 	case <-mongod.Done():
 		cancelAttempt()
-		<-connectC
+		connectErr := <-connectC
+		tracelog.DebugLogger.Printf("mongod exited while connecting, connect result: %v", connectErr)
 		return processExitResult(ctx, mongod.Wait())
 	case connectErr := <-connectC:
 		if connectErr != nil {
@@ -148,7 +149,8 @@ func (e replayAttemptExecutor) run(
 	select {
 	case <-mongod.Done():
 		cancelAttempt()
-		<-replayC
+		replayErr := <-replayC
+		tracelog.DebugLogger.Printf("mongod exited during oplog replay, replay result: %v", replayErr)
 		return processExitResult(ctx, mongod.Wait())
 	case replayErr := <-replayC:
 		if replayErr != nil {
