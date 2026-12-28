@@ -17,6 +17,7 @@ import (
 	walgzstd "github.com/wal-g/wal-g/internal/compression/zstd"
 	"github.com/wal-g/wal-g/internal/config"
 	"github.com/wal-g/wal-g/internal/limiters"
+	"github.com/wal-g/wal-g/pkg/storages/storage"
 	"github.com/wal-g/wal-g/testtools"
 	"golang.org/x/time/rate"
 )
@@ -441,4 +442,25 @@ func TestConfigureFailoverStorages_FromConfigFile(t *testing.T) {
 	for _, st := range failovers {
 		assert.NoError(t, st.Close())
 	}
+}
+
+func TestConfigureFailoverStorages_S3DisableConditionalPutPerStorage(t *testing.T) {
+	resetToDefaults()
+	t.Cleanup(resetToDefaults)
+	assert.True(t, config.AllowedSettings["WALG_S3_DISABLE_CONDITIONAL_PUT"])
+	assert.True(t, config.AllowedSettings["S3_DISABLE_CONDITIONAL_PUT"])
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "absent"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "absent"))
+	viper.Set("WALG_S3_PREFIX", "s3://primary/cluster")
+	viper.Set("AWS_REGION", "us-east-1")
+	viper.Set("WALG_FAILOVER_STORAGES", map[string]any{
+		"compat": map[string]any{"WALG_S3_PREFIX": "s3://compat/cluster", "WALG_S3_DISABLE_CONDITIONAL_PUT": "true"},
+	})
+	primary, err := internal.ConfigureStorage(t.Context())
+	assert.NoError(t, err)
+	failovers, err := internal.ConfigureFailoverStorages(t.Context())
+	assert.NoError(t, err)
+	assert.True(t, storage.SupportsCreateObject(primary.RootFolder()))
+	assert.False(t, storage.SupportsCreateObject(failovers["compat"].RootFolder()))
 }

@@ -496,6 +496,7 @@ var (
 		"WALG_S3_MAX_RETRIES":             true,
 		"WALG_S3_RESPONSE_HEADER_TIMEOUT": true,
 		"WALG_S3_MAX_IDLE_CONNS_PER_HOST": true,
+		"WALG_S3_DISABLE_CONDITIONAL_PUT": true,
 
 		// Azure
 		"WALG_AZ_PREFIX":         true,

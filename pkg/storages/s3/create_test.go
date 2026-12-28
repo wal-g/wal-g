@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -22,6 +23,7 @@ type conditionalPutClient struct {
 	objects       map[string][]byte
 	headers       []http.Header
 	status        int
+	errorBody     string
 	err           error
 	errAfterWrite error
 }
@@ -39,7 +41,7 @@ func (c *conditionalPutClient) Do(req *http.Request) (*http.Response, error) {
 	} else if _, exists := c.objects[req.URL.Path]; exists {
 		status, body = http.StatusPreconditionFailed, "<Error><Code>PreconditionFailed</Code></Error>"
 	} else if c.status != 0 {
-		status, body = c.status, "<Error><Code>AccessDenied</Code></Error>"
+		status, body = c.status, cmp.Or(c.errorBody, "<Error><Code>AccessDenied</Code></Error>")
 	} else {
 		data, err := io.ReadAll(req.Body)
 		if err != nil {
@@ -97,21 +99,44 @@ func TestCreateObjectFailsClosed(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status int
+		body   string
 		err    error
+		hint   bool
 	}{
-		{"denied", http.StatusForbidden, nil},
-		{"conflict", http.StatusConflict, nil},
-		{"connection lost", 0, errors.New("response lost")},
-		{"timeout", 0, context.DeadlineExceeded},
+		{name: "denied", status: http.StatusForbidden},
+		{name: "conflict", status: http.StatusConflict},
+		{name: "connection lost", err: errors.New("response lost")},
+		{name: "timeout", err: context.DeadlineExceeded},
+		{name: "501 XML", status: http.StatusNotImplemented, body: "<Error><Code>NotImplemented</Code></Error>", hint: true},
+		{name: "501 plain", status: http.StatusNotImplemented, body: "not implemented", hint: true},
+		{name: "400 NotImplemented", status: http.StatusBadRequest, body: "<Error><Code>NotImplemented</Code></Error>", hint: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := &conditionalPutClient{objects: make(map[string][]byte), status: tc.status, err: tc.err}
+			client := &conditionalPutClient{objects: make(map[string][]byte), status: tc.status, errorBody: tc.body, err: tc.err}
 			err := reservationS3Folder(client).CreateObject(t.Context(), "reservation", nil)
 			require.Error(t, err)
 			require.NotErrorIs(t, err, storage.ErrObjectAlreadyExists)
+			require.Equal(t, tc.hint, strings.Contains(err.Error(), "WALG_S3_DISABLE_CONDITIONAL_PUT=true"))
 			require.Empty(t, client.objects)
 		})
 	}
+}
+
+func TestCreateObjectDisableConditionalPut(t *testing.T) {
+	isolateAWSEnv(t)
+	require.True(t, storage.SupportsCreateObject(configureTestStorage(t, nil)))
+	require.True(t, storage.SupportsCreateObject(configureTestStorage(t, map[string]string{disableConditionalPutSetting: "false"})))
+	disabled := configureTestStorage(t, map[string]string{disableConditionalPutSetting: "true"})
+	require.False(t, storage.SupportsCreateObject(disabled))
+	require.False(t, storage.SupportsCreateObject(disabled.GetSubFolder("sub")))
+	_, err := ConfigureStorage(t.Context(), "s3://bucket/prefix",
+		map[string]string{uploadConcurrencySetting: "1", disableConditionalPutSetting: "bad"})
+	require.ErrorContains(t, err, disableConditionalPutSetting)
+	client := &conditionalPutClient{objects: make(map[string][]byte)}
+	folder := reservationS3Folder(client)
+	folder.config.DisableConditionalPut = true
+	require.ErrorContains(t, folder.CreateObject(t.Context(), "reservation", []byte("owner")), "WALG_S3_DISABLE_CONDITIONAL_PUT")
+	require.Empty(t, client.headers)
 }
 
 func TestCreateObjectLostResponseRetainsReservation(t *testing.T) {

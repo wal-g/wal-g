@@ -53,6 +53,7 @@ const (
 	maxThrottlingRetryDelaySetting = "S3_MAX_THROTTLING_RETRY_DELAY"
 	retryableErrorCodesSetting     = "S3_ADDITIONAL_RETRYABLE_ERROR_CODES"
 	disable100ContinueSetting      = "S3_DISABLE_100_CONTINUE"
+	disableConditionalPutSetting   = "S3_DISABLE_CONDITIONAL_PUT"
 	enableVersioningSetting        = "S3_ENABLE_VERSIONING"
 	deleteBatchSizeSetting         = "S3_DELETE_BATCH_SIZE"
 	maxIdleConnsPerHostSetting     = "S3_MAX_IDLE_CONNS_PER_HOST"
@@ -98,6 +99,7 @@ var SettingList = []string{
 	retentionPeriodSetting,
 	retentionModeSetting,
 	disable100ContinueSetting,
+	disableConditionalPutSetting,
 	enableVersioningSetting,
 	deleteBatchSizeSetting,
 	maxIdleConnsPerHostSetting,
@@ -118,6 +120,7 @@ const (
 	defaultRangeMaxRetries         = 10
 	defaultDisabledRetentionPeriod = -1
 	defaultDisable100Continue      = false
+	defaultDisableConditionalPut   = false
 	defaultDeleteBatchSize         = 1000
 	defaultMaxIdleConnsPerHost     = 256
 )
@@ -220,6 +223,10 @@ func configureStorage(
 	if err != nil {
 		return nil, err
 	}
+	disableConditionalPut, err := setting.BoolOptional(settings, disableConditionalPutSetting, defaultDisableConditionalPut)
+	if err != nil {
+		return nil, err
+	}
 
 	deleteBatchSize, err := setting.IntOptional(settings, deleteBatchSizeSetting, defaultDeleteBatchSize)
 	if err != nil {
@@ -280,6 +287,7 @@ func configureStorage(
 		MinThrottlingRetryDelay: time.Duration(minThrottlingRetryDelay) * time.Millisecond,
 		MaxThrottlingRetryDelay: time.Duration(maxThrottlingRetryDelay) * time.Millisecond,
 		Disable100Continue:      disable100Continue,
+		DisableConditionalPut:   disableConditionalPut,
 		EnableVersioning:        settings[enableVersioningSetting],
 		DeleteBatchSize:         deleteBatchSize,
 		MaxIdleConnsPerHost:     maxIdleConnsPerHost,

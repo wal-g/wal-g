@@ -51,6 +51,7 @@ type Config struct {
 	MinThrottlingRetryDelay    time.Duration
 	MaxThrottlingRetryDelay    time.Duration
 	Disable100Continue         bool
+	DisableConditionalPut      bool
 	EnableVersioning           string
 	DeleteBatchSize            int
 	showAllVersions            bool // When true, include deleted objects in listing (for st ls --all-versions)

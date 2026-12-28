@@ -169,6 +169,10 @@ or manual cleanup. S3 Object Lock retention still applies.
 
 Sets batch size for object deletion. By default is set to 1000.
 
+* `WALG_S3_DISABLE_CONDITIONAL_PUT`
+
+Set to `true` for S3-compatible endpoints that do not support conditional `PutObject` requests (`If-None-Match: *`). Default is `false`. Disabling conditional writes turns off backup name reservations on that S3 storage, so concurrent or retried backups sharing a backup name are no longer prevented from overwriting each other. Can be configured per storage, including in `WALG_FAILOVER_STORAGES`.
+
 GCS
 -----------
 To store backups in Google Cloud Storage, WAL-G requires that this variable be set:
