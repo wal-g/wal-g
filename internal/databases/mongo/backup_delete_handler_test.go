@@ -3,12 +3,18 @@ package mongo
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	"github.com/wal-g/wal-g/internal"
 	mocks "github.com/wal-g/wal-g/internal/databases/mongo/archive/mocks"
 	"github.com/wal-g/wal-g/internal/databases/mongo/models"
+	"github.com/wal-g/wal-g/utility"
 )
 
 type deletionTestDownloader struct{ mocks.Downloader }
@@ -92,4 +98,24 @@ func TestHandleBackupDelete(t *testing.T) {
 			tt.args.purger.AssertExpectations(t)
 		})
 	}
+}
+
+func TestHandleBackupDeleteLatestDeletesJournal(t *testing.T) {
+	storageDir := t.TempDir()
+	previousPrefix := viper.Get("WALG_FILE_PREFIX")
+	viper.Set("WALG_FILE_PREFIX", storageDir)
+	t.Cleanup(func() { viper.Set("WALG_FILE_PREFIX", previousPrefix) })
+
+	backupsDir := filepath.Join(storageDir, utility.BaseBackupPath)
+	require.NoError(t, os.MkdirAll(backupsDir, 0o755))
+	journal := filepath.Join(backupsDir, internal.JournalPrefix+"last")
+	require.NoError(t, os.WriteFile(journal, []byte("{}"), 0o600))
+
+	downloader := &deletionTestDownloader{}
+	downloader.On("BackupMeta", mock.Anything, internal.LatestString).Return(&models.Backup{BackupName: "last"}, nil)
+	purger := &mocks.Purger{}
+	purger.On("DeleteBackups", mock.Anything, mock.Anything).Return(nil)
+
+	require.NoError(t, HandleBackupDelete(t.Context(), internal.LatestString, downloader, purger, false))
+	require.NoFileExists(t, journal)
 }
