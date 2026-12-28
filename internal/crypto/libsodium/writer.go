@@ -62,7 +62,7 @@ func (writer *Writer) writeHeader() {
 func (writer *Writer) Write(p []byte) (n int, err error) {
 	writer.onceHeader.Do(writer.writeHeader)
 	if writer.headerErr != nil {
-		return 0, err
+		return 0, writer.headerErr
 	}
 
 	for n != len(p) {

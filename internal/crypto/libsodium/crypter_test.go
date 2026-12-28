@@ -52,6 +52,20 @@ func TestMockCrypterFromKeyPath_ShouldErrorIfTransformFails(t *testing.T) {
 	}
 }
 
+func TestWriter_ReturnsHeaderWriteError(t *testing.T) {
+	reader, pipe := io.Pipe()
+	reader.CloseWithError(io.ErrClosedPipe)
+
+	writer, err := CrypterFromKey("TEST_LIBSODIUM_KEY_______", KeyTransformNone).Encrypt(t.Context(), pipe)
+	assert.NoError(t, err)
+
+	for range 2 {
+		n, err := writer.Write([]byte("secret"))
+		assert.Zero(t, n)
+		assert.ErrorIs(t, err, io.ErrClosedPipe)
+	}
+}
+
 func EncryptionCycle(t *testing.T, crypter crypto.Crypter) {
 	secret := strings.Repeat(" so very secret thing ", 1000)
 	reader, writer := io.Pipe()

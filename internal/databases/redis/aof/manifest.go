@@ -78,7 +78,7 @@ func copyManifestToUpload(lines []string, path string) {
 	defer file.Close()
 
 	for _, line := range lines {
-		_, err := file.Write([]byte(line + "\n"))
+		_, err := file.WriteString(line + "\n")
 		if err != nil {
 			tracelog.ErrorLogger.Fatalf("error writing line %s to temp manifest %s: %v", line, path, err)
 		}

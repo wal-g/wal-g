@@ -496,7 +496,7 @@ func requestEndpointFromSource(ctx context.Context, endpointSource, port string,
 		return nil
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		tracelog.ErrorLogger.Printf("Endpoint source bad status code: %v ", resp.StatusCode)
 		return nil
 	}

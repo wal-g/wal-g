@@ -150,7 +150,7 @@ func listDatabases(ctx context.Context, db *sql.DB) ([]string, error) {
 		}
 		names = append(names, name)
 	}
-	return names, nil
+	return names, rows.Err()
 }
 
 func estimateSize(ctx context.Context, db *sql.DB, query string, args ...interface{}) (int64, int, error) {
@@ -204,7 +204,7 @@ func listDatabaseFiles(ctx context.Context, db *sql.DB, urls string) ([]Database
 		}
 		res = append(res, dbf)
 	}
-	return res, nil
+	return res, rows.Err()
 }
 
 func buildBackupUrlsList(baseURL string, blobCount int) []string {
@@ -548,7 +548,7 @@ func GetBackupProperties(ctx context.Context,
 		dbf.BackupFile = backupName
 		res = append(res, &dbf)
 	}
-	return res, nil
+	return res, rows.Err()
 }
 
 type LockWrapper struct {

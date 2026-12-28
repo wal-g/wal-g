@@ -6,6 +6,7 @@ linters:
   default: none
   enable:
     - asciicheck
+    - bidichk
     - bodyclose
     - containedctx
     - copyloopvar
@@ -13,21 +14,30 @@ linters:
     - errcheck
     - fatcontext
     - funlen
+    - gocheckcompilerdirectives
     - gocritic
     - gocyclo
     - govet
     - ineffassign
     - lll
     - makezero
+    - mirror
     - misspell
     - nakedret
+    - nilnesserr
     - nolintlint
+    - nosprintfhostport
+    - reassign
     - revive
+    - rowserrcheck
+    - sqlclosecheck
     - staticcheck
     - unconvert
     - unparam
     - unused
+    - usestdlibvars
     - usetesting
+    - wastedassign
     - whitespace
   settings:
     dupl:
@@ -73,6 +83,9 @@ linters:
         - name: empty-block
         - name: unreachable-code
         - name: redefines-builtin-id
+    rowserrcheck:
+      packages:
+        - github.com/jackc/pgx/v5
     staticcheck:
       checks:
         - all

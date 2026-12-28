@@ -832,10 +832,6 @@ func (bh *BackupHandler) configureDeltaBackup(ctx context.Context) (err error) {
 
 		previousGpBackup, err = NewBackup(folder, prevName)
 		tracelog.ErrorLogger.FatalOnError(err)
-		prevBackupSentinelDto, err = previousGpBackup.GetSentinel(ctx)
-		if err != nil {
-			return err
-		}
 	}
 
 	tracelog.InfoLogger.Printf("Delta backup from %v.\n", previousGpBackup.Name)

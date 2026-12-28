@@ -224,6 +224,9 @@ WHERE
 		}
 		AOTables = append(AOTables, row)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("unable to read ao/aocs tables %v", err)
+	}
 
 	AOTablesSize := make(map[string]relNames, 0)
 	for _, table := range AOTables {
@@ -264,31 +267,27 @@ func (checker *AOLengthCheckSegmentHandler) getDatabasesInfo(ctx context.Context
 		names = append(names, db)
 	}
 
-	return names, nil
+	return names, rows.Err()
 }
 
 func (checker *AOLengthCheckSegmentHandler) getTableMetadataEOF(ctx context.Context, row relNames, conn *pgx.Conn) (int64, error) {
 	//query to get expected table size in metadata
-	query := ""
+	var query string
 	if !strings.Contains(row.SegRelName, "aocs") {
 		query = fmt.Sprintf("SELECT sum(eof) FROM pg_aoseg.%s", row.SegRelName)
 	} else {
 		query = fmt.Sprintf("SELECT sum(eof) FROM gp_toolkit.__gp_aocsseg('%s')", row.TableName)
 	}
 
-	size, err := conn.Query(ctx, query)
-	if err != nil {
+	// sum is NULL for empty table
+	var metaEOF *int64
+	if err := conn.QueryRow(ctx, query).Scan(&metaEOF); err != nil {
 		return 0, err
 	}
-	defer size.Close()
-	var metaEOF int64
-	for size.Next() {
-		err = size.Scan(&metaEOF)
-		if err != nil {
-			metaEOF = int64(0)
-		}
+	if metaEOF == nil {
+		return 0, nil
 	}
-	return metaEOF, nil
+	return *metaEOF, nil
 }
 
 func (checker *AOLengthCheckSegmentHandler) getAOMetadata(ctx context.Context, backupName string) (ao.BackupFiles, error) {

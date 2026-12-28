@@ -8,7 +8,6 @@ import (
 func HexToBytes(hex string) []byte {
 	result := make([]byte, 0)
 	lastOffset := int64(0)
-	currentOffset := int64(0)
 	gapObserved := false
 	for _, line := range strings.Split(hex, "\n") {
 		line = strings.Trim(line, " \t")
@@ -25,7 +24,7 @@ func HexToBytes(hex string) []byte {
 		}
 
 		runes := []rune(line)
-		currentOffset, _ = strconv.ParseInt(string(runes[:8]), 16, 0)
+		currentOffset, _ := strconv.ParseInt(string(runes[:8]), 16, 0)
 		line = string(runes[10:58])
 
 		if gapObserved {
