@@ -16,9 +16,21 @@ import (
 
 func TestDeleteObjectsReportsPerObjectFailures(t *testing.T) {
 	api := mocks.NewMockAPI(gomock.NewController(t))
-	api.EXPECT().DeleteObjects(gomock.Any(), gomock.Any(), gomock.Any()).Return(&awss3.DeleteObjectsOutput{Errors: []types.Error{{Key: aws.String("sentinel"), Code: aws.String("AccessDenied")}}}, nil)
-	folder := s3.NewFolder(api, nil, "", &s3.Config{Bucket: "test", DeleteBatchSize: 500})
-	require.ErrorContains(t, folder.DeleteObjects(t.Context(), []storage.Object{storage.NewLocalObject("sentinel", time.Time{}, 0)}), "AccessDenied")
+	api.EXPECT().DeleteObjects(gomock.Any(), gomock.Any(), gomock.Any()).Return(&awss3.DeleteObjectsOutput{
+		Errors: []types.Error{
+			{Key: aws.String("wal"), VersionId: aws.String("v1"), Code: aws.String("AccessDenied")},
+			{Key: aws.String("wal"), VersionId: aws.String("v2"), Code: aws.String("InternalError"), Message: aws.String("retry later")},
+		},
+	}, nil)
+	folder := s3.NewFolder(api, nil, "", &s3.Config{Bucket: "test", DeleteBatchSize: 2})
+	err := folder.DeleteObjects(t.Context(), []storage.Object{
+		storage.NewLocalObjectWithVersion("wal", time.Time{}, 0, "v1", ""),
+		storage.NewLocalObjectWithVersion("wal", time.Time{}, 0, "v2", ""),
+		storage.NewLocalObject("next-batch", time.Time{}, 0),
+	})
+	require.ErrorContains(t, err, "2 object failures")
+	require.ErrorContains(t, err, `"wal" version "v1": AccessDenied`)
+	require.ErrorContains(t, err, `"wal" version "v2": InternalError: retry later`)
 }
 
 func TestWalkObjectsPreservesVersionsAcrossPages(t *testing.T) {
