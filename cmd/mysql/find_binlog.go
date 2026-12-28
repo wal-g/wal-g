@@ -32,5 +32,5 @@ var (
 
 func init() {
 	cmd.AddCommand(findBinlogCmd)
-	findBinlogCmd.Flags().StringVarP(&findGtid, "--gtid", "g", "", "GTID to find. Default is @@GTID_EXECUTED on current server")
+	findBinlogCmd.Flags().StringVarP(&findGtid, "gtid", "g", "", "GTID to find. Default is @@GTID_EXECUTED on current server")
 }

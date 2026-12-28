@@ -165,7 +165,7 @@ func getLastUploadedBinlogBeforeGTID(ctx context.Context, folder storage.Folder,
 	if len(logFiles) == 0 {
 		return "", nil
 	}
-	for i := len(logFiles) - 1; i > 0; i-- {
+	for i := len(logFiles) - 1; i >= 0; i-- {
 		prevGtid, err := GetBinlogPreviousGTIDsRemote(ctx, folder, logFiles[i].GetName(), flavor)
 		if err != nil {
 			return "", err
