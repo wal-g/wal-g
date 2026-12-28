@@ -69,15 +69,7 @@ func (folder *Folder) headObject(ctx context.Context, objectRelativePath string)
 		Key:    aws.String(objectPath),
 	}
 
-	if folder.uploader.serverSideEncryption != "" && folder.uploader.SSECustomerKey != "" {
-		input.SSECustomerAlgorithm = aws.String(folder.uploader.serverSideEncryption)
-		input.SSECustomerKey = aws.String(sseCustomerKeyB64(folder.uploader.SSECustomerKey))
-
-		customerKeyMD5 := GetSSECustomerKeyMD5(folder.uploader.SSECustomerKey)
-		input.SSECustomerKeyMD5 = aws.String(customerKeyMD5)
-	}
-
-	output, err := folder.s3API.HeadObject(ctx, input)
+	output, err := folder.requestHeadObject(ctx, input)
 	if err != nil {
 		if isAwsNotExist(err) {
 			return nil, nil
@@ -85,6 +77,17 @@ func (folder *Folder) headObject(ctx context.Context, objectRelativePath string)
 		return nil, errors.Wrapf(err, "failed to head s3 object '%s'", objectPath)
 	}
 	return output, nil
+}
+
+// requestHeadObject shares encryption settings without changing the caller's
+// key, version or handling of missing objects.
+func (folder *Folder) requestHeadObject(ctx context.Context, input *s3.HeadObjectInput) (*s3.HeadObjectOutput, error) {
+	if folder.uploader != nil && folder.uploader.serverSideEncryption != "" && folder.uploader.SSECustomerKey != "" {
+		input.SSECustomerAlgorithm = aws.String(folder.uploader.serverSideEncryption)
+		input.SSECustomerKey = aws.String(sseCustomerKeyB64(folder.uploader.SSECustomerKey))
+		input.SSECustomerKeyMD5 = aws.String(GetSSECustomerKeyMD5(folder.uploader.SSECustomerKey))
+	}
+	return folder.s3API.HeadObject(ctx, input)
 }
 
 func (folder *Folder) Exists(ctx context.Context, objectRelativePath string) (bool, error) {
@@ -520,6 +523,16 @@ func (folder *Folder) listObjectsPages(ctx context.Context, prefix *string, deli
 func (folder *Folder) DeleteObjects(ctx context.Context, objects []storage.Object) error {
 	parts := partitionObjects(objects, folder.config.DeleteBatchSize)
 
+	skippedCount := 0
+	const maxReportedObjects = 10
+	skippedNames := make([]string, 0, maxReportedObjects)
+	defer func() {
+		if skippedCount > 0 {
+			tracelog.WarningLogger.Printf("Deferred deletion of %d S3 objects with active retention; objects: %q; not shown: %d",
+				skippedCount, skippedNames, skippedCount-len(skippedNames))
+		}
+	}()
+
 	for _, part := range parts {
 		tracelog.DebugLogger.Printf("len of part  %d", len(part))
 		input := &s3.DeleteObjectsInput{Bucket: folder.bucket, Delete: &types.Delete{
@@ -535,6 +548,8 @@ func (folder *Folder) DeleteObjects(ctx context.Context, objects []storage.Objec
 			}
 			input.Delete.Objects = append(input.Delete.Objects, objectIdentifier)
 		}
+		// Capture the attempt time to check whether retention was active if deletion fails.
+		now := time.Now()
 		output, err := folder.s3API.DeleteObjects(ctx, input, withContentMD5)
 		if err != nil {
 			for _, obj := range part {
@@ -542,14 +557,51 @@ func (folder *Folder) DeleteObjects(ctx context.Context, objects []storage.Objec
 			}
 			return errors.Wrapf(err, "failed to delete s3 object: '%s'", part)
 		}
-		if output != nil && len(output.Errors) > 0 {
-			failure := output.Errors[0]
-			return fmt.Errorf("S3 refused deletion of %s version %s: %s: %s (%d object failures)",
-				aws.ToString(failure.Key), aws.ToString(failure.VersionId),
-				aws.ToString(failure.Code), aws.ToString(failure.Message), len(output.Errors))
+		if output == nil {
+			continue
+		}
+		for _, failure := range output.Errors {
+			var locked bool
+			var err error
+			if storage.SkipRetainedDeletionFromContext(ctx) {
+				locked, err = folder.hasActiveRetention(ctx, failure, now)
+			}
+			if err != nil {
+				return fmt.Errorf("S3 refused deletion of %s version %s: %s: %s; failed to check retention: %w",
+					aws.ToString(failure.Key), aws.ToString(failure.VersionId),
+					aws.ToString(failure.Code), aws.ToString(failure.Message), err)
+			}
+			if !locked {
+				return fmt.Errorf("S3 refused deletion of %s version %s: %s: %s (%d object failures)",
+					aws.ToString(failure.Key), aws.ToString(failure.VersionId),
+					aws.ToString(failure.Code), aws.ToString(failure.Message), len(output.Errors))
+			}
+			skippedCount++
+			if len(skippedNames) < maxReportedObjects {
+				skippedNames = append(skippedNames, aws.ToString(failure.Key))
+			}
 		}
 	}
 	return nil
+}
+
+// An AccessDenied response alone does not prove that the failed version is
+// protected by retention. Check its metadata before deferring deletion.
+func (folder *Folder) hasActiveRetention(ctx context.Context, failure types.Error, now time.Time) (bool, error) {
+	if aws.ToString(failure.Code) != "AccessDenied" {
+		return false, nil
+	}
+	input := &s3.HeadObjectInput{
+		Bucket:    folder.bucket,
+		Key:       failure.Key,
+		VersionId: failure.VersionId,
+	}
+	metadata, err := folder.requestHeadObject(ctx, input)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to check retention of %q version %q", aws.ToString(failure.Key), aws.ToString(failure.VersionId))
+	}
+	return (metadata.ObjectLockMode == types.ObjectLockModeCompliance || metadata.ObjectLockMode == types.ObjectLockModeGovernance) &&
+		metadata.ObjectLockRetainUntilDate != nil && metadata.ObjectLockRetainUntilDate.After(now), nil
 }
 
 func (folder *Folder) isVersioningEnabled(ctx context.Context) bool {

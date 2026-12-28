@@ -20,6 +20,7 @@ const DeleteGarbageExamples = `  garbage           Deletes outdated WAL archives
   garbage BACKUPS   Deletes only leftover backups files from storage`
 const DeleteGarbageUse = "garbage [ARCHIVES|BACKUPS]"
 const afterFlag = "after"
+const skipRetainedFlag = "skip-retained"
 
 var recoveryDelete internal.RecoveryOptions
 
@@ -148,16 +149,27 @@ func runDeleteTarget(cmd *cobra.Command, args []string) {
 }
 
 func runDeleteGarbage(cmd *cobra.Command, args []string) {
-	folder := configureFolder(cmd.Context())
+	ctx := garbageDeletionContext(cmd)
+	folder := configureFolder(ctx)
 
-	permanentBackups, permanentWals, err := postgres.GetPermanentBackupsAndWalsChecked(cmd.Context(), folder)
+	permanentBackups, permanentWals, err := postgres.GetPermanentBackupsAndWalsChecked(ctx, folder)
 	tracelog.ErrorLogger.FatalOnError(err)
 
-	deleteHandler, err := postgres.NewDeleteHandler(cmd.Context(), folder, permanentBackups, permanentWals, false)
+	deleteHandler, err := postgres.NewDeleteHandler(ctx, folder, permanentBackups, permanentWals, false)
 	tracelog.ErrorLogger.FatalOnError(err)
 
-	err = deleteHandler.HandleDeleteGarbage(cmd.Context(), args, confirmed, deleteWithoutBackups)
+	err = deleteHandler.HandleDeleteGarbage(ctx, args, confirmed, deleteWithoutBackups)
 	tracelog.ErrorLogger.FatalOnError(err)
+}
+
+// The option belongs to this invocation, not to the storage configuration.
+func garbageDeletionContext(cmd *cobra.Command) context.Context {
+	ctx := cmd.Context()
+	skip, _ := cmd.Flags().GetBool(skipRetainedFlag)
+	if skip {
+		return storage.WithSkipRetainedDeletion(ctx)
+	}
+	return ctx
 }
 
 func configureFolder(ctx context.Context) storage.Folder {
@@ -183,6 +195,7 @@ func init() {
 		&deleteTargetUserData, internal.DeleteTargetUserDataFlag, "", internal.DeleteTargetUserDataDescription)
 	deleteRetainCmd.Flags().StringP(afterFlag, "a", "", "Set the time after which retain backups")
 
+	deleteGarbageCmd.Flags().Bool(skipRetainedFlag, false, "Skip S3 objects with active retention and continue cleanup")
 	deleteGarbageCmd.Flags().BoolVar(&deleteWithoutBackups, "without-backup-check", false, "skip check for existing non-permanent backups")
 
 	deleteCmd.AddCommand(deleteRetainCmd, deleteBeforeCmd, deleteEverythingCmd, deleteTargetCmd, deleteGarbageCmd)
