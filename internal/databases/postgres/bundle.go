@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -212,7 +213,7 @@ func (bundle *Bundle) HandleWalkedFSObject(path string, info os.FileInfo, err er
 			return fmt.Errorf("could not read directory structure in %s: %v", TablespaceFolder, err)
 		}
 		for _, tablespaceEntry := range tablespaceEntries {
-			if (tablespaceEntry.Type() & os.ModeSymlink) != 0 {
+			if isTablespaceLink(tablespaceEntry) {
 				symlinkName := tablespaceEntry.Name()
 				actualPath, err := os.Readlink(filepath.Join(path, symlinkName))
 				if err != nil {
@@ -405,6 +406,16 @@ func (bundle *Bundle) uploadLabelFiles(ctx context.Context,
 	}
 
 	return tarBall.Name(), []string{TablespaceMapFilename, BackupLabelFilename}, lsn, nil
+}
+
+// isTablespaceLink reports whether a pg_tblspc directory entry is a symlink or,
+// on Windows, an NTFS junction point (which Go 1.23+ reports with fs.ModeIrregular).
+func isTablespaceLink(entry fs.DirEntry) bool {
+	mode := entry.Type()
+	if mode&os.ModeSymlink != 0 {
+		return true
+	}
+	return runtime.GOOS == "windows" && mode&os.ModeIrregular != 0
 }
 
 func (bundle *Bundle) getDeltaBitmapFor(filePath string) (*roaring.Bitmap, error) {

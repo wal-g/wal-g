@@ -3,11 +3,14 @@ package postgres
 import (
 	"cmp"
 	"encoding/json"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/wal-g/wal-g/utility"
 )
 
@@ -183,4 +186,26 @@ func TestTablespaceLocations(t *testing.T) {
 	})
 
 	assert.Equal(t, tablespaceLocations, returnedLocations)
+}
+
+func TestTablespaceSpec_NativeSeparatorsAndEnsureSymlink(t *testing.T) {
+	baseDir := t.TempDir()
+	tblspcDir := filepath.Join(baseDir, TablespaceFolder)
+	require.NoError(t, os.MkdirAll(tblspcDir, 0750))
+	targetDir := t.TempDir()
+
+	spec := NewTablespaceSpec(baseDir)
+	spec.addTablespace("16415", targetDir)
+
+	loc, ok := spec.location("16415")
+	require.True(t, ok)
+	assert.Equal(t, utility.NormalizePath(filepath.ToSlash(targetDir)), loc.Location)
+
+	// First call creates the symlink or Windows junction; second call verifies the existing link matches.
+	require.NoError(t, spec.EnsureSymlinkExist(loc))
+	require.NoError(t, spec.EnsureSymlinkExist(loc))
+
+	resolvedTarget, err := os.Readlink(filepath.Join(tblspcDir, "16415"))
+	require.NoError(t, err)
+	assert.True(t, tablespaceTargetsEqual(targetDir, resolvedTarget))
 }

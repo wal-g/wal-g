@@ -126,6 +126,8 @@ func NormalizePath(path string) string {
 }
 
 func IsInDirectory(path, directoryPath string) bool {
+	path = filepath.ToSlash(path)
+	directoryPath = filepath.ToSlash(directoryPath)
 	relativePath, err := filepath.Rel(directoryPath, path)
 	relativePath = filepath.ToSlash(relativePath)
 	if err != nil {
@@ -136,7 +138,7 @@ func IsInDirectory(path, directoryPath string) bool {
 }
 
 func PathsEqual(path1, path2 string) bool {
-	return NormalizePath(path1) == NormalizePath(path2)
+	return NormalizePath(filepath.ToSlash(path1)) == NormalizePath(filepath.ToSlash(path2))
 }
 
 // utility.ResolveSymlink converts path to physical if it is symlink
@@ -187,6 +189,8 @@ func AddFileExtension(name, ext string) string {
 }
 
 func GetSubdirectoryRelativePath(subdirectoryPath string, directoryPath string) string {
+	subdirectoryPath = filepath.ToSlash(subdirectoryPath)
+	directoryPath = filepath.ToSlash(directoryPath)
 	return NormalizePath(SanitizePath(strings.TrimPrefix(subdirectoryPath, directoryPath)))
 }
 
