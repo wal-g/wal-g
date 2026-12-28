@@ -711,6 +711,11 @@ wal-g delete retain FULL 5 --use-sentinel-time --confirm
 
 ### ``delete garbage``
 
+By default, any S3 deletion error fails cleanup. Add `--skip-locked-wal` to
+defer only WAL segment versions with [confirmed S3 Object Lock protection](STORAGES.md#s3).
+For example, `wal-g delete garbage ARCHIVES --confirm --skip-locked-wal`
+leaves protected versions for the next cleanup. Dry runs do not check lock metadata.
+
 Deletes outdated WAL archives and backups leftover files from storage, e.g. unsuccessfully backups or partially deleted ones. Will remove all non-permanent objects before the earliest non-permanent backup. This command is useful when backups are being deleted by the `delete target` command.
 
 If there are no non-permanent backup in storage, command won`t delete anything. To bypass this check, and delete garbage anyway, use ``--without-backup-check`` flag.

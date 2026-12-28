@@ -25,6 +25,7 @@ var recoveryDelete internal.RecoveryOptions
 
 var confirmed = false
 var deleteWithoutBackups = false
+var skipLockedWAL bool
 var useSentinelTime = false
 var deleteTargetUserData = ""
 
@@ -156,7 +157,11 @@ func runDeleteGarbage(cmd *cobra.Command, args []string) {
 	deleteHandler, err := postgres.NewDeleteHandler(cmd.Context(), folder, permanentBackups, permanentWals, false)
 	tracelog.ErrorLogger.FatalOnError(err)
 
-	err = deleteHandler.HandleDeleteGarbage(cmd.Context(), args, confirmed, deleteWithoutBackups)
+	ctx := cmd.Context()
+	if skipLockedWAL && confirmed {
+		ctx = storage.WithLockedDeletionFilter(ctx, postgres.IsGarbageWALSegment)
+	}
+	err = deleteHandler.HandleDeleteGarbage(ctx, args, confirmed, deleteWithoutBackups)
 	tracelog.ErrorLogger.FatalOnError(err)
 }
 
@@ -184,6 +189,8 @@ func init() {
 	deleteRetainCmd.Flags().StringP(afterFlag, "a", "", "Set the time after which retain backups")
 
 	deleteGarbageCmd.Flags().BoolVar(&deleteWithoutBackups, "without-backup-check", false, "skip check for existing non-permanent backups")
+	deleteGarbageCmd.Flags().BoolVar(&skipLockedWAL, "skip-locked-wal", false,
+		"defer WAL segment versions with confirmed S3 Object Lock protection")
 
 	deleteCmd.AddCommand(deleteRetainCmd, deleteBeforeCmd, deleteEverythingCmd, deleteTargetCmd, deleteGarbageCmd)
 	deleteCmd.PersistentFlags().BoolVar(&confirmed, internal.ConfirmFlag, false, "Confirms backup deletion")

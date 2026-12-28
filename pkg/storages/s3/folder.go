@@ -63,13 +63,17 @@ func GetSSECustomerKeyMD5(sseCustomerKey string) string {
 
 // headObject performs a HEAD request for a single object. Returns a nil output if the object doesn't exist.
 func (folder *Folder) headObject(ctx context.Context, objectRelativePath string) (*s3.HeadObjectOutput, error) {
-	objectPath := folder.path + objectRelativePath
+	return folder.headVersion(ctx, folder.path+objectRelativePath, nil)
+}
+
+func (folder *Folder) headVersion(ctx context.Context, objectPath string, versionID *string) (*s3.HeadObjectOutput, error) {
 	input := &s3.HeadObjectInput{
-		Bucket: folder.bucket,
-		Key:    aws.String(objectPath),
+		Bucket:    folder.bucket,
+		Key:       aws.String(objectPath),
+		VersionId: versionID,
 	}
 
-	if folder.uploader.serverSideEncryption != "" && folder.uploader.SSECustomerKey != "" {
+	if folder.uploader != nil && folder.uploader.serverSideEncryption != "" && folder.uploader.SSECustomerKey != "" {
 		input.SSECustomerAlgorithm = aws.String(folder.uploader.serverSideEncryption)
 		input.SSECustomerKey = aws.String(sseCustomerKeyB64(folder.uploader.SSECustomerKey))
 
@@ -541,6 +545,19 @@ func (folder *Folder) DeleteObjects(ctx context.Context, objects []storage.Objec
 				tracelog.DebugLogger.Printf("object %s version %s", obj.GetName(), obj.GetVersionID())
 			}
 			return errors.Wrapf(err, "failed to delete s3 object: '%s'", part)
+		}
+		if policy := storage.LockedDeletionFromContext(ctx); policy != nil {
+			policy.Submitted.Add(int64(len(part)))
+			if output == nil {
+				return fmt.Errorf("missing S3 DeleteObjects response")
+			}
+			policy.Deleted.Add(int64(len(output.Deleted)))
+			if len(output.Errors) > 0 {
+				output.Errors = folder.checkDeleteFailures(ctx, policy, part, output.Errors)
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
 		}
 		if output != nil && len(output.Errors) > 0 {
 			failure := output.Errors[0]
