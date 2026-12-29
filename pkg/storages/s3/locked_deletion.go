@@ -69,8 +69,9 @@ func (folder *Folder) isLockedVersion(ctx context.Context, failure *types.Error)
 			if !until.IsZero() {
 				expiry = until.UTC().Format(time.RFC3339)
 			}
-			tracelog.WarningLogger.Printf("S3 Object Lock: deferring deletion of %q version %q "+
-				"(retainUntil=%s legalHold=%t) until a later cleanup", key, id, expiry, hold)
+			tracelog.WarningLogger.Printf("S3 Object Lock: deferring deletion of %q", key)
+			tracelog.DebugLogger.Printf("S3 Object Lock: %q version %q "+
+				"(retainUntil=%s legalHold=%t)", key, id, expiry, hold)
 			return true
 		}
 		failure.Message = aws.String(aws.ToString(failure.Message) + " (active Object Lock not confirmed)")
