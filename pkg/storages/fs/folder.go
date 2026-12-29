@@ -65,7 +65,7 @@ func (folder *Folder) ListFolder(_ context.Context) (objects []storage.Object, s
 		}
 		objects = append(objects, storage.NewLocalObjectFromInfo(info))
 	}
-	return
+	return objects, subFolders, nil
 }
 
 func (folder *Folder) DeleteObjects(_ context.Context, objectsWithRelativePaths []storage.Object) error {
