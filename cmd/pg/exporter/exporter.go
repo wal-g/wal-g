@@ -3,15 +3,22 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
+
+// walgWaitDelay bounds how long a canceled wal-g command may keep its output open, e.g. when -walg.path is a
+// wrapper script whose child outlives it.
+const walgWaitDelay = 5 * time.Second
 
 // WalgExporter implements the Prometheus Collector interface
 type WalgExporter struct {
@@ -19,10 +26,22 @@ type WalgExporter struct {
 	walgPath       string
 	walgConfigPath string
 
-	// Scrape intervals
-	backupScrapeInterval  time.Duration
-	verifyScrapeInterval  time.Duration
-	storageScrapeInterval time.Duration
+	// mu is held while metric vectors are reset and refilled, so that Collect
+	// never exports a partial set.
+	mu sync.RWMutex
+
+	// Interval and timeout of each scrape
+	backupScrape  ScrapeConfig
+	verifyScrape  ScrapeConfig
+	storageScrape ScrapeConfig
+
+	// Primary-only mode: scrape only while roleChecker reports a primary. nil disables the check.
+	roleChecker       RoleChecker
+	roleCheckInterval time.Duration
+
+	// active is true while the wal-g scrapes run. Metrics derived from storage are exported only then.
+	active         atomic.Bool
+	exporterActive prometheus.Gauge
 
 	// Metrics
 	pitrWindow   prometheus.Gauge
@@ -160,22 +179,47 @@ func isRestorable(backups []BackupInfo, parents []int, i int) bool {
 	return backups[i].IsFullBackup()
 }
 
+// ScrapeConfig sets how often a wal-g command runs and how long one run may take.
+type ScrapeConfig struct {
+	Interval time.Duration
+	Timeout  time.Duration
+}
+
+// effectiveTimeout bounds a single run so it cannot overrun the scrape interval.
+func (c ScrapeConfig) effectiveTimeout() time.Duration {
+	return min(c.Timeout, c.Interval)
+}
+
+// newBackupGauge creates a gauge with one series per backup.
+func newBackupGauge(name, help string) *prometheus.GaugeVec {
+	return prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name, Help: help}, []string{"backup_name"})
+}
+
 // NewWalgExporter creates a new WAL-G exporter
 func NewWalgExporter(
 	logger *slog.Logger,
 	walgPath string,
-	backupScrapeInterval time.Duration,
-	verifyScrapeInterval time.Duration,
-	storageScrapeInterval time.Duration,
+	backupScrape ScrapeConfig,
+	verifyScrape ScrapeConfig,
+	storageScrape ScrapeConfig,
 	walgConfigPath string,
+	roleChecker RoleChecker,
+	roleCheckInterval time.Duration,
 ) *WalgExporter {
 	return &WalgExporter{
-		logger:                logger,
-		walgPath:              walgPath,
-		backupScrapeInterval:  backupScrapeInterval,
-		verifyScrapeInterval:  verifyScrapeInterval,
-		storageScrapeInterval: storageScrapeInterval,
-		walgConfigPath:        walgConfigPath,
+		logger:            logger,
+		walgPath:          walgPath,
+		backupScrape:      backupScrape,
+		verifyScrape:      verifyScrape,
+		storageScrape:     storageScrape,
+		walgConfigPath:    walgConfigPath,
+		roleChecker:       roleChecker,
+		roleCheckInterval: roleCheckInterval,
+
+		exporterActive: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "walg_exporter_active",
+			Help: "Whether this exporter runs wal-g scrapes (1) or is idle because PostgreSQL is not primary (0)",
+		}),
 
 		pitrWindow: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "walg_pitr_window_seconds",
@@ -213,25 +257,10 @@ func NewWalgExporter(
 		}, []string{"backup_name", "backup_type", "wal_file", "pg_version", "start_lsn", "finish_lsn", "is_permanent",
 			"delta_origin", "hostname"}),
 
-		backupStartTimestamp: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "walg_backup_start_timestamp",
-			Help: "Start time of the backup (Unix timestamp).",
-		}, []string{"backup_name"}),
-
-		backupFinishTimestamp: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "walg_backup_finish_timestamp",
-			Help: "Finish time of the backup (Unix timestamp).",
-		}, []string{"backup_name"}),
-
-		backupUncompressedSize: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "walg_backup_uncompressed_size_bytes",
-			Help: "Uncompressed size of the backup in bytes.",
-		}, []string{"backup_name"}),
-
-		backupCompressedSize: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "walg_backup_compressed_size_bytes",
-			Help: "Compressed size of the backup in bytes.",
-		}, []string{"backup_name"}),
+		backupStartTimestamp:   newBackupGauge("walg_backup_start_timestamp", "Start time of the backup (Unix timestamp)."),
+		backupFinishTimestamp:  newBackupGauge("walg_backup_finish_timestamp", "Finish time of the backup (Unix timestamp)."),
+		backupUncompressedSize: newBackupGauge("walg_backup_uncompressed_size_bytes", "Uncompressed size of the backup in bytes."),
+		backupCompressedSize:   newBackupGauge("walg_backup_compressed_size_bytes", "Compressed size of the backup in bytes."),
 
 		backupScrapeDuration: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "walg_backup_list_duration_seconds",
@@ -262,6 +291,7 @@ func NewWalgExporter(
 
 // Describe implements the Prometheus Collector interface
 func (e *WalgExporter) Describe(ch chan<- *prometheus.Desc) {
+	e.exporterActive.Describe(ch)
 	e.pitrWindow.Describe(ch)
 	e.errors.Describe(ch)
 	e.walVerifyCheck.Describe(ch)
@@ -280,10 +310,21 @@ func (e *WalgExporter) Describe(ch chan<- *prometheus.Desc) {
 	e.storageLatency.Describe(ch)
 }
 
-// Collect implements the Prometheus Collector interface
+// Collect implements the Prometheus Collector interface.
+// While idle, only the exporter state and the error counters are exported: storage-derived gauges such as
+// walg_storage_up would read 0 and trigger alerts on replicas.
 func (e *WalgExporter) Collect(ch chan<- prometheus.Metric) {
-	e.pitrWindow.Collect(ch)
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	e.exporterActive.Collect(ch)
 	e.errors.Collect(ch)
+	e.scrapeErrors.Collect(ch)
+	if !e.active.Load() {
+		return
+	}
+
+	e.pitrWindow.Collect(ch)
 	e.walVerifyCheck.Collect(ch)
 	e.walIntegrity.Collect(ch)
 	e.backupCount.Collect(ch)
@@ -295,24 +336,90 @@ func (e *WalgExporter) Collect(ch chan<- prometheus.Metric) {
 	e.backupCompressedSize.Collect(ch)
 	e.backupScrapeDuration.Collect(ch)
 	e.verifyScrapeDuration.Collect(ch)
-	e.scrapeErrors.Collect(ch)
 	e.storageAlive.Collect(ch)
 	e.storageLatency.Collect(ch)
 }
 
-// Start begins the metrics collection loop
+// Start begins the metrics collection loop. In primary-only mode the wal-g scrapes run only while
+// PostgreSQL is primary; otherwise they always run.
 func (e *WalgExporter) Start(ctx context.Context) {
-	tickerStorage := time.NewTicker(e.storageScrapeInterval)
+	if e.roleChecker == nil {
+		e.runActive(ctx)
+		return
+	}
+
+	gate := &roleGate{
+		logger:   e.logger,
+		checker:  e.roleChecker,
+		interval: e.roleCheckInterval,
+		run:      e.runActive,
+		onError: func(err error) {
+			e.errors.WithLabelValues("role-check", roleCheckErrorType(err)).Inc()
+		},
+	}
+	gate.Run(ctx)
+}
+
+// runActive exports the scraped metrics while the scrapes run. It returns after ctx is done and the scrapes
+// have stopped, then clears the scraped metrics so that a later activation does not show stale values.
+func (e *WalgExporter) runActive(ctx context.Context) {
+	e.setActive(true)
+	e.runScrapers(ctx)
+	e.setActive(false)
+	e.resetScrapedMetrics()
+}
+
+func (e *WalgExporter) setActive(active bool) {
+	e.active.Store(active)
+	if active {
+		e.exporterActive.Set(1)
+	} else {
+		e.exporterActive.Set(0)
+	}
+}
+
+// resetScrapedMetrics clears the metrics derived from storage. Counters are kept.
+func (e *WalgExporter) resetScrapedMetrics() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.pitrWindow.Set(0)
+	e.walVerifyCheck.Reset()
+	e.walIntegrity.Reset()
+	e.backupCount.Reset()
+	e.orphanedBackups.Set(0)
+	e.backupInfo.Reset()
+	e.backupStartTimestamp.Reset()
+	e.backupFinishTimestamp.Reset()
+	e.backupUncompressedSize.Reset()
+	e.backupCompressedSize.Reset()
+	e.backupScrapeDuration.Set(0)
+	e.verifyScrapeDuration.Set(0)
+	e.storageAlive.Set(0)
+	e.storageLatency.Set(0)
+}
+
+// runScrapers runs the wal-g scrapes until ctx is done.
+func (e *WalgExporter) runScrapers(ctx context.Context) {
+	tickerStorage := time.NewTicker(e.storageScrape.Interval)
 	defer tickerStorage.Stop()
-	tickerBackup := time.NewTicker(e.backupScrapeInterval)
+	tickerBackup := time.NewTicker(e.backupScrape.Interval)
 	defer tickerBackup.Stop()
-	tickerWalVerify := time.NewTicker(e.verifyScrapeInterval)
+	tickerWalVerify := time.NewTicker(e.verifyScrape.Interval)
 	defer tickerWalVerify.Stop()
 
+	// The checks run one at a time in this goroutine on purpose: running several
+	// wal-g processes at once multiplies memory use. Every command therefore has
+	// a timeout, so that one hung call cannot stop the others.
+
 	// Initial scrape
-	e.checkStorageAliveness(ctx)
-	e.scrapeBackupMetrics()
-	e.scrapeWalMetrics()
+	for _, scrape := range []func(context.Context){e.checkStorageAliveness, e.scrapeBackupMetrics, e.scrapeWalMetrics} {
+		if ctx.Err() != nil {
+			e.logger.Info("Exporter context canceled, stopping metrics collection")
+			return
+		}
+		scrape(ctx)
+	}
 
 	e.logger.Info("Initial WAL-G metrics scrape completed; starting periodic collection")
 	for {
@@ -323,22 +430,25 @@ func (e *WalgExporter) Start(ctx context.Context) {
 		case <-tickerStorage.C:
 			e.checkStorageAliveness(ctx)
 		case <-tickerBackup.C:
-			e.scrapeBackupMetrics()
+			e.scrapeBackupMetrics(ctx)
 		case <-tickerWalVerify.C:
-			e.scrapeWalMetrics()
+			e.scrapeWalMetrics(ctx)
 		}
 	}
 }
 
 // scrapeBackupMetrics collects backup metrics from WAL-G
-func (e *WalgExporter) scrapeBackupMetrics() {
+func (e *WalgExporter) scrapeBackupMetrics(ctx context.Context) {
 	start := time.Now()
 	defer func() {
 		e.backupScrapeDuration.Set(time.Since(start).Seconds())
 	}()
 
 	// Get backup information
-	backups, err := e.getBackupInfo()
+	backups, err := e.getBackupInfo(ctx)
+	if ctx.Err() != nil {
+		return // stopped (shutdown or idle); not a wal-g failure
+	}
 	if err != nil {
 		e.logger.Error("Error getting backup info", "error", err, "operation", "backup-list")
 		e.scrapeErrors.Inc()
@@ -359,14 +469,17 @@ func (e *WalgExporter) scrapeBackupMetrics() {
 }
 
 // scrapeWalMetrics collects wal metrics from WAL-G
-func (e *WalgExporter) scrapeWalMetrics() {
+func (e *WalgExporter) scrapeWalMetrics(ctx context.Context) {
 	start := time.Now()
 	defer func() {
 		e.verifyScrapeDuration.Set(time.Since(start).Seconds())
 	}()
 
 	// Get WAL verify information
-	verifyData, err := e.getWalVerify()
+	verifyData, err := e.getWalVerify(ctx)
+	if ctx.Err() != nil {
+		return // stopped (shutdown or idle); not a wal-g failure
+	}
 	if err != nil {
 		e.logger.Error("Error getting WAL verify info", "error", err, "operation", "wal-verify")
 		e.scrapeErrors.Inc()
@@ -380,14 +493,31 @@ func (e *WalgExporter) scrapeWalMetrics() {
 	e.logger.Info("Metrics for WALs verify scrape completed", "duration", time.Since(start))
 }
 
-// getBackupInfo executes wal-g backup-list --detail --json
-func (e *WalgExporter) getBackupInfo() ([]BackupInfo, error) {
-	args := []string{"backup-list", "--detail", "--json"}
+// runWalg runs one wal-g command and returns its stdout. The command is killed
+// after timeout, so a hung wal-g call cannot stall the sequential loop in runScrapers.
+// It is also killed when ctx is done; that is reported as ctx's error, not as a timeout.
+func (e *WalgExporter) runWalg(ctx context.Context, timeout time.Duration, args ...string) ([]byte, error) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	if e.walgConfigPath != "" {
 		args = append(args, "--config", e.walgConfigPath)
 	}
-	cmd := exec.Command(e.walgPath, args...)
+	cmd := exec.CommandContext(runCtx, e.walgPath, args...)
+	cmd.WaitDelay = walgWaitDelay
 	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("timed out after %s: %w", timeout, runCtx.Err())
+	}
+	return output, err
+}
+
+// getBackupInfo executes wal-g backup-list --detail --json
+func (e *WalgExporter) getBackupInfo(ctx context.Context) ([]BackupInfo, error) {
+	output, err := e.runWalg(ctx, e.backupScrape.effectiveTimeout(), "backup-list", "--detail", "--json")
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute backup-list: %w", err)
 	}
@@ -401,13 +531,8 @@ func (e *WalgExporter) getBackupInfo() ([]BackupInfo, error) {
 }
 
 // getWalVerify executes wal-g wal-verify integrity timeline --json
-func (e *WalgExporter) getWalVerify() (*WalVerifyResponse, error) {
-	args := []string{"wal-verify", "integrity", "timeline", "--json"}
-	if e.walgConfigPath != "" {
-		args = append(args, "--config", e.walgConfigPath)
-	}
-	cmd := exec.Command(e.walgPath, args...)
-	output, err := cmd.Output()
+func (e *WalgExporter) getWalVerify(ctx context.Context) (*WalVerifyResponse, error) {
+	output, err := e.runWalg(ctx, e.verifyScrape.effectiveTimeout(), "wal-verify", "integrity", "timeline", "--json")
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute wal-verify: %w", err)
 	}
@@ -422,6 +547,9 @@ func (e *WalgExporter) getWalVerify() (*WalVerifyResponse, error) {
 
 // updateBackupMetrics updates backup-related metrics with detailed labels
 func (e *WalgExporter) updateBackupMetrics(backups []BackupInfo, parents []int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
 	// Reset metrics
 	e.backupCount.Reset()
 	e.backupInfo.Reset()
@@ -497,6 +625,9 @@ func mapStatus(status string) float64 {
 
 // updateWalMetrics updates WAL-related metrics
 func (e *WalgExporter) updateWalMetrics(verifyData *WalVerifyResponse) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
 	// Reset metrics
 	e.walVerifyCheck.Reset()
 	e.walIntegrity.Reset()
@@ -520,8 +651,8 @@ func (e *WalgExporter) updateWalMetrics(verifyData *WalVerifyResponse) {
 
 	for id, isTimelineOK := range timelineStatusMap {
 		timelineStr := strconv.Itoa(id)
-		// Also show the timeline in hex format
-		timelineHex := fmt.Sprintf("%08x", id)
+		// Also show the timeline in hex, in the uppercase form used by WAL file names
+		timelineHex := fmt.Sprintf("%08X", id)
 
 		statusTimeline := 0.0
 		if isTimelineOK {
@@ -580,18 +711,11 @@ func pitrStart(backup *BackupInfo) time.Time {
 func (e *WalgExporter) checkStorageAliveness(ctx context.Context) {
 	start := time.Now()
 
-	// Set a reasonable timeout for storage check
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
 	// Try a simple WAL-G command to test storage connectivity
-	args := []string{"st", "check", "read"}
-	if e.walgConfigPath != "" {
-		args = append(args, "--config", e.walgConfigPath)
+	_, err := e.runWalg(ctx, e.storageScrape.effectiveTimeout(), "st", "check", "read")
+	if ctx.Err() != nil {
+		return // stopped (shutdown or idle); not a storage failure. A timeout still counts as one.
 	}
-	cmd := exec.CommandContext(ctx, e.walgPath, args...)
-
-	err := cmd.Run()
 	latency := time.Since(start).Seconds()
 
 	// Set latency regardless of success/failure
