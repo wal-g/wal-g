@@ -10,6 +10,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wal-g/wal-g/internal/compression/lz4"
 	"github.com/wal-g/wal-g/pkg/storages/memory"
 )
 
@@ -66,4 +67,35 @@ func TestGetBinlogPreviousGTIDsRemoteDoesNotRequireTempDir(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, expectedGTIDSet.String(), actualGTIDSet.String())
+}
+
+func TestGetLastUploadedBinlogBeforeGTIDChecksOldestBinlog(t *testing.T) {
+	folder := memory.NewFolder("", memory.NewKVS())
+	const name = "mysql-bin.000003"
+	data, err := os.ReadFile(filepath.Join("testdata/binlogs", name))
+	require.NoError(t, err)
+	require.NoError(t, folder.GetSubFolder(BinlogPath).PutObject(t.Context(), name+".lz4", compressLZ4(t, data)))
+
+	previous, err := GetBinlogPreviousGTIDs(filepath.Join("testdata/binlogs", name), mysql.MySQLFlavor)
+	require.NoError(t, err)
+	require.NotEmpty(t, previous.String())
+
+	found, err := getLastUploadedBinlogBeforeGTID(t.Context(), folder, previous, mysql.MySQLFlavor)
+	require.NoError(t, err)
+	assert.Equal(t, name, found)
+
+	empty := mysql.NewMysqlGTIDSet()
+	found, err = getLastUploadedBinlogBeforeGTID(t.Context(), folder, &empty, mysql.MySQLFlavor)
+	require.NoError(t, err)
+	assert.Empty(t, found)
+}
+
+func compressLZ4(t *testing.T, data []byte) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := lz4.Compressor{}.NewWriter(&buf)
+	_, err := writer.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return &buf
 }
