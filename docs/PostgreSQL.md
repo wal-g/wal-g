@@ -415,6 +415,9 @@ If you take the backup from a standby, make sure `full_page_writes` is enabled o
 
 A page with a bad checksum is read a second time before it is reported: if it changed between the two reads, PostgreSQL was writing it, and the WAL holds a full page image that recovery replays. Set `WALG_VERIFY_PAGE_CHECKSUMS_RETRY=false` to report such a page at once. This only makes sense with `full_page_writes = off` on a filesystem where torn writes cannot happen, such as ZFS: there a page that keeps changing is corrupt rather than torn, and the re-read would hide it.
 
+#### Unlogged tables
+Like `pg_basebackup`, `backup-push` does not store the data of unlogged relations (tables, indexes, sequences), only their init forks. Restoring a backup never brought this data back: PostgreSQL resets unlogged relations during recovery, as it does after a crash.
+
 ### ``wal-fetch``
 
 When fetching WAL archives from S3, the user should pass in the archive name and the name of the file to download to. This file should not exist as WAL-G will create it for you.

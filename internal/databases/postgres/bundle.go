@@ -246,6 +246,7 @@ func (bundle *Bundle) HandleWalkedFSObject(path string, info os.FileInfo, err er
 // Does not follow symlinks (it seems like it does). If file is in ExcludedFilenames, will not be included
 // in the final tarball. EXCLUDED directories are created
 // but their contents are not written to local disk.
+// Data of unlogged relations is not included either, only their init forks are.
 func (bundle *Bundle) addToBundle(path string, info os.FileInfo) error {
 	fileName := info.Name()
 	_, excluded := ExcludedFilenames[fileName]
@@ -262,6 +263,11 @@ func (bundle *Bundle) addToBundle(path string, info os.FileInfo) error {
 
 	fileInfoHeader.Name = bundle.GetFileRelPath(path)
 	tracelog.DebugLogger.Println(fileInfoHeader.Name)
+
+	if info.Mode().IsRegular() && isUnloggedRelationFile(fileInfoHeader.Name, path) {
+		tracelog.DebugLogger.Println("Skipped data of an unlogged relation: " + path)
+		return nil
+	}
 
 	if !excluded && info.Mode().IsRegular() {
 		baseFiles := bundle.getIncrementBaseFiles()
