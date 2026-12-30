@@ -320,8 +320,9 @@ func (h *DeleteHandler) FindTargetRetainAfterName(
 		return nil, err
 	}
 
+	// no cut by count: there are not enough backups to fill the retain window, so keep them all
 	if target1 == nil {
-		return target2, nil
+		return nil, nil
 	}
 	if target2 == nil {
 		return target1, nil
@@ -357,8 +358,9 @@ func (h *DeleteHandler) FindTargetRetainAfterTime(retentionCount int, timeLine t
 		return nil, err
 	}
 
+	// no cut by count: there are not enough backups to fill the retain window, so keep them all
 	if target1 == nil {
-		return target2, nil
+		return nil, nil
 	}
 	if target2 == nil {
 		return target1, nil

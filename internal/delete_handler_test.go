@@ -390,7 +390,9 @@ func TestFindTargetRetainAfter(t *testing.T) {
 		{"retain and name point to the same backup", 2, "base_003", NoDeleteModifier, "base_003"},
 		{"name is older than retained backups", 1, "base_002_D_001", NoDeleteModifier, "base_002_D_001"},
 		{"retained backups are older than name", 3, "base_004_D_003", NoDeleteModifier, "base_002_D_001"},
-		{"retain more than exists", 10, "base_003", NoDeleteModifier, "base_003"},
+		{"retain exactly as many as exist", 4, "base_003", NoDeleteModifier, "base_001"},
+		{"retain exactly as many as exist with time", 4, atTime(180), NoDeleteModifier, "base_001"},
+		{"FULL retain exactly as many as exist", 2, "base_003", FullDeleteModifier, "base_001"},
 		{"unknown name", 1, "base_999", NoDeleteModifier, "base_004_D_003"},
 		{"FULL skips delta backups", 2, "base_003", FullDeleteModifier, "base_001"},
 		{"FULL with name of delta backup", 1, "base_002_D_001", FullDeleteModifier, "base_003"},
@@ -414,17 +416,27 @@ func TestFindTargetRetainAfter(t *testing.T) {
 }
 
 func TestFindTargetRetainAfterNothingToDelete(t *testing.T) {
+	afterAll := deleteBeforeBaseTime.Add(5 * time.Hour).Format(time.RFC3339)
+	atThird := deleteBeforeBaseTime.Add(3 * time.Hour).Format(time.RFC3339)
+
 	testCases := []struct {
 		name     string
 		afterStr string
+		modifier int
 	}{
-		{"unknown name", "base_999"},
-		{"time after all backups", deleteBeforeBaseTime.Add(5 * time.Hour).Format(time.RFC3339)},
+		{"unknown name", "base_999", NoDeleteModifier},
+		{"time after all backups", afterAll, NoDeleteModifier},
+		{"retain more than exists by name", "base_003", NoDeleteModifier},
+		{"retain more than exists by time", atThird, NoDeleteModifier},
+		{"FULL retain more than exists by name", "base_003", FullDeleteModifier},
+		{"FULL retain more than exists by time", atThird, FullDeleteModifier},
+		{"FIND_FULL retain more than exists by name", "base_003", FindFullDeleteModifier},
+		{"FIND_FULL retain more than exists by time", atThird, FindFullDeleteModifier},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			target, err := createDeleteBeforeHandler().FindTargetRetainAfter(10, tc.afterStr, NoDeleteModifier)
+			target, err := createDeleteBeforeHandler().FindTargetRetainAfter(10, tc.afterStr, tc.modifier)
 			assert.NoError(t, err)
 			assert.Nil(t, target)
 		})
