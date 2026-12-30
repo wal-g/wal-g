@@ -17,11 +17,11 @@ func makeLessFunc(folder storage.Folder) func(object1, object2 storage.Object) b
 	return func(object1, object2 storage.Object) bool {
 		time1, ok := utility.TryFetchTimeRFC3999(object1.GetName())
 		if !ok {
-			time1 = object1.GetLastModified().Format(utility.BackupTimeFormat)
+			time1 = object1.GetLastModified().UTC().Format(utility.BackupTimeFormat)
 		}
 		time2, ok := utility.TryFetchTimeRFC3999(object2.GetName())
 		if !ok {
-			time2 = object2.GetLastModified().Format(utility.BackupTimeFormat)
+			time2 = object2.GetLastModified().UTC().Format(utility.BackupTimeFormat)
 		}
 		return time1 < time2
 	}
