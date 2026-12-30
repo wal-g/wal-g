@@ -10,8 +10,8 @@ import (
 	"os"
 	"os/signal"
 	"path"
-	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pkg/errors"
@@ -100,26 +100,28 @@ func (h *ArchiveMessageHandler) Handle(ctx context.Context, messageBody []byte) 
 
 type WalFetchMessageHandler struct {
 	fd     net.Conn
-	folder storage.Folder
+	reader internal.StorageFolderReader
 }
 
-// Publish the name and mtime together, even when clients overlap.
-func writeWALFetchStatus(filename, segment string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(filename), ".wal-fetch-*")
-	if err != nil {
-		return err
+// Each request gets a new handler. Serialize the counter and file update across connections.
+var lastWALFetch struct {
+	mu       sync.Mutex
+	filename string
+	segment  string
+	attempts uint64
+}
+
+func recordWALFetch(filename, segment string) error {
+	lastWALFetch.mu.Lock()
+	defer lastWALFetch.mu.Unlock()
+
+	if lastWALFetch.filename != filename || lastWALFetch.segment != segment {
+		lastWALFetch.filename = filename
+		lastWALFetch.segment = segment
+		lastWALFetch.attempts = 0
 	}
-	_, err = tmp.WriteString(segment + "\n")
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), filename)
-	}
-	if err != nil {
-		_ = os.Remove(tmp.Name())
-	}
-	return err
+	lastWALFetch.attempts++
+	return os.WriteFile(filename, fmt.Appendf(nil, "%s %d\n", segment, lastWALFetch.attempts), 0600)
 }
 
 func (h *WalFetchMessageHandler) Handle(ctx context.Context, messageBody []byte) error {
@@ -139,16 +141,12 @@ func (h *WalFetchMessageHandler) Handle(ctx context.Context, messageBody []byte)
 	tracelog.DebugLogger.Printf("starting wal-fetch: %v -> %v\n", args[0], fullPath)
 
 	if status, _ := conf.GetSetting(conf.PgDaemonWALFetchStatusFile); status != "" && isWalFilename(walFileName) {
-		if err := writeWALFetchStatus(status, walFileName); err != nil {
+		if err := recordWALFetch(status, walFileName); err != nil {
 			tracelog.WarningLogger.Printf("Failed to update WAL fetch status file %s: %v", status, err)
 		}
 	}
 
-	reader, err := internal.PrepareMultiStorageFolderReader(ctx, h.folder, "")
-	if err != nil {
-		return err
-	}
-	err = HandleWALFetch(ctx, reader, walFileName, fullPath, DaemonPrefetcher{})
+	err = HandleWALFetch(ctx, h.reader, walFileName, fullPath, DaemonPrefetcher{})
 	if _, isArchNonExistErr := err.(internal.ArchiveNonExistenceError); isArchNonExistErr {
 		tracelog.WarningLogger.Printf("ArchiveNonExistenceError: %v\n", err.Error())
 		_, err = h.fd.Write(daemon.ArchiveNonExistenceType.ToBytes())
@@ -184,7 +182,12 @@ func NewMessageHandler(
 		}
 		return &ArchiveMessageHandler{fd: c, uploader: walUploader}, nil
 	case daemon.WalFetchType:
-		return &WalFetchMessageHandler{fd: c, folder: storage.RootFolder()}, nil
+		folderReader, err := internal.PrepareMultiStorageFolderReader(ctx, storage.RootFolder(), "")
+		if err != nil {
+			return nil, err
+		}
+
+		return &WalFetchMessageHandler{c, folderReader}, nil
 	default:
 		return nil, nil
 	}

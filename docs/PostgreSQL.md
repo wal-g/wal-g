@@ -761,12 +761,15 @@ For example, set `WALG_DAEMON_WAL_FETCH_STATUS_FILE=/run/wal-g/wal-fetch.status`
 and make the parent directory writable by the daemon. On Unix the daemon creates
 the file with mode `0600`. Leave the setting unset or empty to disable recording.
 
-Before each foreground `wal-fetch`, the daemon atomically replaces the file with the
-24-character segment name followed by a newline. A retry rewrites the file even for
-the same segment, so its modification time reflects the latest request. A request
-can still fail or be in progress. Timeline history files, background prefetch and
-standalone `wal-g wal-fetch` do not update this file. A write error logs a warning
-and the fetch proceeds normally.
+After selecting storage and before fetching the WAL, the daemon writes one line
+with the segment name and the number of consecutive requests for it, for example
+`00000001000000000000007C 3`. The count starts at 1 and resets when a different
+segment is requested or the daemon restarts. It includes failed and ongoing fetches.
+Timeline history files, background prefetch and standalone `wal-g wal-fetch` do not
+affect the counter or the file.
+
+Readers should ignore empty or incomplete lines during a write. If the write fails,
+the daemon logs a warning and continues the fetch.
 
 ##### ``walg-daemon-client``
 

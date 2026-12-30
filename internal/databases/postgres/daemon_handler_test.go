@@ -50,28 +50,29 @@ func TestDaemonWALFetchStatusFile(t *testing.T) {
 		require.Equal(t, daemon.ArchiveNonExistenceType.ToBytes(), reply[:])
 	}
 
-	fetch(segment)
-	data, err := os.ReadFile(status)
-	require.NoError(t, err)
-	require.Equal(t, segment+"\n", string(data))
+	checkStatus := func(want string) {
+		t.Helper()
+		data, err := os.ReadFile(status)
+		require.NoError(t, err)
+		require.Equal(t, want+"\n", string(data))
+	}
 
-	old := time.Unix(100, 0)
-	require.NoError(t, os.Chtimes(status, old, old))
-	fetch("00000002.history")
-	info, err := os.Stat(status)
-	require.NoError(t, err)
-	require.Equal(t, old.Unix(), info.ModTime().Unix())
 	fetch(segment)
-	info, err = os.Stat(status)
-	require.NoError(t, err)
-	require.True(t, info.ModTime().After(old))
+	checkStatus(segment + " 1")
+	fetch(segment)
+	checkStatus(segment + " 2")
+	fetch("00000002.history")
+	checkStatus(segment + " 2")
+	fetch(segment)
+	checkStatus(segment + " 3")
 
 	fetch("00000001000000000000007D")
+	checkStatus("00000001000000000000007D 1")
+	fetch(segment)
+	checkStatus(segment + " 1")
 	viper.Set(conf.PgDaemonWALFetchStatusFile, "")
 	fetch(segment)
-	data, err = os.ReadFile(status)
-	require.NoError(t, err)
-	require.Equal(t, "00000001000000000000007D\n", string(data))
+	checkStatus(segment + " 1")
 
 	// A status write error must not change the response to the client.
 	viper.Set(conf.PgDaemonWALFetchStatusFile, t.TempDir())
