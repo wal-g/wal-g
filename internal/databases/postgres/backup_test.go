@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wal-g/wal-g/internal"
 	"github.com/wal-g/wal-g/internal/databases/postgres"
+	"github.com/wal-g/wal-g/pkg/storages/storage"
 	"github.com/wal-g/wal-g/testtools"
 	"github.com/wal-g/wal-g/utility"
 )
@@ -124,6 +125,53 @@ func TestFetchSentinel(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.Equal(t, expectedSentinel, actualSentinel)
+}
+
+func TestGetSentinelAndFilesMetadataMissingFile(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		sentinel string
+		required bool
+	}{
+		{"v2", `{"Version":2}`, true},
+		{"tracking disabled", `{"Version":2,"FilesMetadataDisabled":true}`, false},
+		{"unversioned", `{"LSN":42}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			folder := testtools.MakeDefaultInMemoryStorageFolder()
+			backup, err := postgres.NewBackup(folder, "base_123")
+			require.NoError(t, err)
+			require.NoError(t, folder.PutObject(t.Context(), backup.Name+utility.SentinelSuffix, bytes.NewBufferString(tt.sentinel)))
+
+			_, _, err = backup.GetSentinelAndFilesMetadata(t.Context())
+			if tt.required {
+				var missing storage.ObjectNotFoundError
+				require.ErrorAs(t, err, &missing)
+				assert.ErrorContains(t, err, postgres.FilesMetadataName)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestGetSentinelAndFilesMetadataLegacyFields(t *testing.T) {
+	const sentinel = `{
+		"DeltaFrom": "base_123", "DeltaFullName": "base_123", "DeltaCount": 1,
+		"DeltaFromLSN": 42, "Files": {"/base/1/123": {"IsSkipped": true}},
+		"spec": {"base_prefix": "/pgdata", "tablespaces": []}
+	}`
+	folder := testtools.MakeDefaultInMemoryStorageFolder()
+	backup, err := postgres.NewBackup(folder, "base_456_D_123")
+	require.NoError(t, err)
+	require.NoError(t, folder.PutObject(t.Context(), backup.Name+utility.SentinelSuffix, bytes.NewBufferString(sentinel)))
+
+	dto, files, err := backup.GetSentinelAndFilesMetadata(t.Context())
+	require.NoError(t, err)
+	require.NotNil(t, dto.TablespaceSpec)
+	require.NotNil(t, dto.IncrementFromLSN)
+	assert.Equal(t, postgres.LSN(42), *dto.IncrementFromLSN)
+	assert.True(t, files.Files["/base/1/123"].IsSkipped)
 }
 
 func TestFetchSentinelReturnErrorWhenSentinelNotExist(t *testing.T) {

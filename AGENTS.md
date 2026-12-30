@@ -37,6 +37,10 @@ solely to defend against them.
 - A backup exists for listing/restoration when its stop sentinel exists; a
   directory or tar object alone is not a completed backup. See
   `internal/backup.go` (`SentinelExists`, `CheckExistence`, `UploadSentinel`).
+- Keep `BackupSentinelDto` free of `UnmarshalJSON`. Types that embed it inherit
+  the method and can lose `Version` and legacy fields during decoding.
+  See `TestGetSentinelAndFilesMetadataMissingFile` and
+  `TestGetSentinelAndFilesMetadataLegacyFields`.
 - Absence of a sentinel does not prove that a writer has stopped. Files may be
   an in-progress attempt or abandoned garbage. Cleanup and reservation ownership
   need separate reasoning from backup visibility.
