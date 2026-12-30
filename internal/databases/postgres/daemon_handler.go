@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -99,7 +100,26 @@ func (h *ArchiveMessageHandler) Handle(ctx context.Context, messageBody []byte) 
 
 type WalFetchMessageHandler struct {
 	fd     net.Conn
-	reader internal.StorageFolderReader
+	folder storage.Folder
+}
+
+// Publish the name and mtime together, even when clients overlap.
+func writeWALFetchStatus(filename, segment string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(filename), ".wal-fetch-*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.WriteString(segment + "\n")
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), filename)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 func (h *WalFetchMessageHandler) Handle(ctx context.Context, messageBody []byte) error {
@@ -118,7 +138,17 @@ func (h *WalFetchMessageHandler) Handle(ctx context.Context, messageBody []byte)
 	}
 	tracelog.DebugLogger.Printf("starting wal-fetch: %v -> %v\n", args[0], fullPath)
 
-	err = HandleWALFetch(ctx, h.reader, walFileName, fullPath, DaemonPrefetcher{})
+	if status, _ := conf.GetSetting(conf.PgDaemonWALFetchStatusFile); status != "" && isWalFilename(walFileName) {
+		if err := writeWALFetchStatus(status, walFileName); err != nil {
+			tracelog.WarningLogger.Printf("Failed to update WAL fetch status file %s: %v", status, err)
+		}
+	}
+
+	reader, err := internal.PrepareMultiStorageFolderReader(ctx, h.folder, "")
+	if err != nil {
+		return err
+	}
+	err = HandleWALFetch(ctx, reader, walFileName, fullPath, DaemonPrefetcher{})
 	if _, isArchNonExistErr := err.(internal.ArchiveNonExistenceError); isArchNonExistErr {
 		tracelog.WarningLogger.Printf("ArchiveNonExistenceError: %v\n", err.Error())
 		_, err = h.fd.Write(daemon.ArchiveNonExistenceType.ToBytes())
@@ -154,12 +184,7 @@ func NewMessageHandler(
 		}
 		return &ArchiveMessageHandler{fd: c, uploader: walUploader}, nil
 	case daemon.WalFetchType:
-		folderReader, err := internal.PrepareMultiStorageFolderReader(ctx, storage.RootFolder(), "")
-		if err != nil {
-			return nil, err
-		}
-
-		return &WalFetchMessageHandler{c, folderReader}, nil
+		return &WalFetchMessageHandler{fd: c, folder: storage.RootFolder()}, nil
 	default:
 		return nil, nil
 	}
