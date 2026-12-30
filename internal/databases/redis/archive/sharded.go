@@ -184,7 +184,11 @@ func GetSlotsMap(netImpl NetI) (map[string][][]string, error) {
 			fqdns[i] = fqdn
 			if id, ok := fqdnToIDMap[fqdn]; ok {
 				found = true
-				idToSlots[id] = intervals
+				// The old master of a failover stays "master,fail" with no slots,
+				// and line order is random: do not let it erase the shard's slots.
+				if _, seen := idToSlots[id]; !seen || len(intervals) > 0 {
+					idToSlots[id] = intervals
+				}
 			}
 		}
 
