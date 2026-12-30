@@ -2,6 +2,7 @@ package greenplum
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -44,22 +45,15 @@ func ToGpQueryRunner(queryRunner *postgres.PgQueryRunner) *GpQueryRunner {
 }
 
 // BuildCreateGreenplumRestorePoint formats a query to create a restore point
-func (queryRunner *GpQueryRunner) buildCreateGreenplumRestorePoint(
-	restorePointName string,
-	version Version,
-) (string, error) {
-	var queryTemplate string
-
+func (queryRunner *GpQueryRunner) buildCreateGreenplumRestorePoint(version Version) (string, error) {
 	switch version.Flavor {
 	case Greenplum:
-		queryTemplate = "SELECT (public.gp_create_restore_point('%s'))::text"
+		return "SELECT (public.gp_create_restore_point($1))::text", nil
 	case Cloudberry:
-		queryTemplate = "SELECT (pg_catalog.gp_create_restore_point('%s'))::text"
+		return "SELECT (pg_catalog.gp_create_restore_point($1))::text", nil
 	default:
 		return "", postgres.NewUnsupportedPostgresVersionError(queryRunner.Version)
 	}
-
-	return fmt.Sprintf(queryTemplate, restorePointName), nil
 }
 
 // CreateGreenplumRestorePoint creates a restore point
@@ -73,12 +67,12 @@ func (queryRunner *GpQueryRunner) CreateGreenplumRestorePoint(
 		return nil, fmt.Errorf("error getting version: %w", err)
 	}
 
-	createRestorePointQuery, err := queryRunner.buildCreateGreenplumRestorePoint(restorePointName, version)
+	createRestorePointQuery, err := queryRunner.buildCreateGreenplumRestorePoint(version)
 	if err != nil {
 		return nil, fmt.Errorf("error building create restore point query: %w", err)
 	}
 
-	rows, err := conn.Query(ctx, createRestorePointQuery)
+	rows, err := conn.Query(ctx, createRestorePointQuery, restorePointName)
 	if err != nil {
 		return nil, err
 	}
@@ -173,34 +167,11 @@ ORDER BY content, role DESC;`
 // GetGreenplumSegmentsInfo returns the information about segments
 func (queryRunner *GpQueryRunner) GetGreenplumSegmentsInfo(ctx context.Context) ([]cluster.SegConfig, error) {
 	conn := queryRunner.Connection
-	rows, err := conn.Query(ctx, getGreenplumSegmentsInfoQuery)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	segments := make([]cluster.SegConfig, 0)
-	for rows.Next() {
-		var dbID int
-		var contentID int
-		var role string
-		var port int
-		var hostname string
-		var dataDir string
-		if err := rows.Scan(&dbID, &contentID, &role, &port, &hostname, &dataDir); err != nil {
-			tracelog.WarningLogger.Printf("GetGreenplumSegmentsInfo:  %v\n", err.Error())
-		}
-		segment := cluster.SegConfig{
-			DbID:      dbID,
-			ContentID: contentID,
-			Role:      role,
-			Port:      port,
-			Hostname:  hostname,
-			DataDir:   dataDir,
-		}
-		segments = append(segments, segment)
-	}
-
-	return segments, rows.Err()
+	rows, _ := conn.Query(ctx, getGreenplumSegmentsInfoQuery)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (seg cluster.SegConfig, err error) {
+		err = row.Scan(&seg.DbID, &seg.ContentID, &seg.Role, &seg.Port, &seg.Hostname, &seg.DataDir)
+		return seg, err
+	})
 }
 
 // GetGreenplumVersion returns version
@@ -245,13 +216,14 @@ func (queryRunner *GpQueryRunner) TryGetLock(ctx context.Context) (err error) {
 }
 
 // buildAbortBackupSegments aborts the running backup on the segments
+// pg_stop_backup fails on segments without running backup
 func (queryRunner *GpQueryRunner) buildAbortBackupSegments() string {
-	return `SELECT pg_catalog.pg_stop_backup(), gp_segment_id FROM gp_dist_random('gp_id');`
+	return `SELECT pg_catalog.pg_stop_backup(), gp_segment_id FROM gp_dist_random('gp_id') WHERE pg_catalog.pg_is_in_backup();`
 }
 
 // buildAbortBackupSegments aborts the running backup on the master instance
 func (queryRunner *GpQueryRunner) buildAbortBackupMaster() string {
-	return `SELECT pg_catalog.pg_stop_backup();`
+	return `SELECT pg_catalog.pg_stop_backup() WHERE pg_catalog.pg_is_in_backup();`
 }
 
 // IsInBackup check if there is backup running
@@ -297,22 +269,17 @@ func (queryRunner *GpQueryRunner) AbortBackup(ctx context.Context) (err error) {
 
 	_, err = conn.Exec(cleanupCtx, queryRunner.buildAbortBackupSegments())
 	if err != nil {
-		errs = append(errs, errors.Wrap(err, "QueryRunner IsInBackup: segment backups stop error"))
+		errs = append(errs, errors.Wrap(err, "QueryRunner AbortBackup: segment backups stop error"))
 	}
 	tracelog.DebugLogger.Println("Stopped backups on segments")
 
 	_, err = conn.Exec(cleanupCtx, queryRunner.buildAbortBackupMaster())
 	if err != nil {
-		errs = append(errs, errors.Wrap(err, "QueryRunner IsInBackup: master backup stop error"))
+		errs = append(errs, errors.Wrap(err, "QueryRunner AbortBackup: master backup stop error"))
 	}
 	tracelog.DebugLogger.Println("Stopped backups on master")
 
-	var finalErr error
-	for i := range errs {
-		finalErr = errors.Wrap(finalErr, errs[i].Error())
-	}
-
-	return finalErr
+	return stderrors.Join(errs...)
 }
 
 // FetchAOStorageMetadata queries the storage metadata for AO & AOCS tables (GreenplumDB)

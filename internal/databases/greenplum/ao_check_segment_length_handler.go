@@ -181,7 +181,7 @@ func (checker *AOLengthCheckSegmentHandler) connect(ctx context.Context, db stri
 }
 
 func (checker *AOLengthCheckSegmentHandler) getTablesSizes(ctx context.Context, conn *pgx.Conn, dbOID uint32) (map[string]relNames, error) {
-	rows, err := conn.Query(ctx, `SELECT 
+	rows, _ := conn.Query(ctx, `SELECT 
   a.relfilenode file, 
   pg_catalog.quote_ident(n.nspname) OPERATOR(pg_catalog.||) '.' OPERATOR(pg_catalog.||) pg_catalog.quote_ident(a.relname) tname, 
   b.relname segname 
@@ -211,21 +211,12 @@ WHERE
   a.relpersistence OPERATOR(pg_catalog.=) 'p' 
   AND a.segrelid OPERATOR(pg_catalog.=) b.segrelid 
   AND a.relnamespace OPERATOR(pg_catalog.=) n.oid;`)
+	AOTables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (table relNames, err error) {
+		err = row.Scan(&table.FileName, &table.TableName, &table.SegRelName)
+		return table, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("unable to get ao/aocs tables %v", err)
-	}
-	defer rows.Close()
-
-	AOTables := make([]relNames, 0)
-	for rows.Next() {
-		row := relNames{}
-		if err := rows.Scan(&row.FileName, &row.TableName, &row.SegRelName); err != nil {
-			return nil, fmt.Errorf("unable to parse query output %v", err)
-		}
-		AOTables = append(AOTables, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("unable to read ao/aocs tables %v", err)
 	}
 
 	AOTablesSize := make(map[string]relNames, 0)
@@ -251,37 +242,24 @@ func (checker *AOLengthCheckSegmentHandler) getDatabasesInfo(ctx context.Context
 		}
 	}()
 
-	rows, err := conn.Query(ctx, "SELECT datname, oid FROM pg_catalog.pg_database WHERE datallowconn")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	names := make([]dbInfo, 0)
-	for rows.Next() {
-		db := dbInfo{}
-		if err = rows.Scan(&db.DBName, &db.Oid); err != nil {
-			return nil, err
-		}
-		tracelog.DebugLogger.Printf("existing database: %s oid: %d", db.DBName, db.Oid)
-		names = append(names, db)
-	}
-
-	return names, rows.Err()
+	rows, _ := conn.Query(ctx, "SELECT datname, oid FROM pg_catalog.pg_database WHERE datallowconn")
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[dbInfo])
 }
 
 func (checker *AOLengthCheckSegmentHandler) getTableMetadataEOF(ctx context.Context, row relNames, conn *pgx.Conn) (int64, error) {
 	//query to get expected table size in metadata
 	var query string
+	var args []any
 	if !strings.Contains(row.SegRelName, "aocs") {
 		query = fmt.Sprintf("SELECT sum(eof) FROM pg_aoseg.%s", row.SegRelName)
 	} else {
-		query = fmt.Sprintf("SELECT sum(eof) FROM gp_toolkit.__gp_aocsseg('%s')", row.TableName)
+		query = "SELECT sum(eof) FROM gp_toolkit.__gp_aocsseg($1::regclass)"
+		args = []any{row.TableName}
 	}
 
 	// sum is NULL for empty table
 	var metaEOF *int64
-	if err := conn.QueryRow(ctx, query).Scan(&metaEOF); err != nil {
+	if err := conn.QueryRow(ctx, query, args...).Scan(&metaEOF); err != nil {
 		return 0, err
 	}
 	if metaEOF == nil {
