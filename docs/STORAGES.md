@@ -169,6 +169,21 @@ or manual cleanup. S3 Object Lock retention still applies.
 
 Sets batch size for object deletion. By default is set to 1000.
 
+PostgreSQL `delete garbage --confirm --skip-locked-wal` processes up to 500 payload objects at a time.
+The flag is off by default. Without it, any per-object error fails the batch.
+For each per-object `AccessDenied` on a WAL segment with an exact version ID,
+WAL-G issues a [HeadObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html)
+request for that version. A future retention date or an active legal hold causes
+a warning and leaves the version for a later cleanup. No preliminary HEAD scan
+is performed. Missing lock information, a failed check, or any other unresolved
+deletion error fails the command after processing the response.
+Backup files, sentinels and delete markers remain subject to strict deletion.
+
+Check access to version metadata and Object Lock fields
+(`s3:GetObjectVersion`, `s3:GetObjectRetention`, `s3:GetObjectLegalHold`).
+Active protection alone cannot establish whether the caller also lacks
+[`s3:DeleteObjectVersion`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html).
+
 GCS
 -----------
 To store backups in Google Cloud Storage, WAL-G requires that this variable be set:

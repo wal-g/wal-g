@@ -625,7 +625,10 @@ func DeleteObjectsWhere(
 	}
 	if confirm {
 		err := deleteObjectsPhased(ctx, folder, markedForDeletion)
-		if err == nil {
+		if stats := storage.LockedDeletionFromContext(ctx); stats != nil && stats.Submitted.Load() > 0 {
+			tracelog.InfoLogger.Printf("Selected objects=%d, S3 versions submitted=%d deleted=%d skipped_locked=%d failed=%d",
+				deletionCount, stats.Submitted.Load(), stats.Deleted.Load(), stats.Skipped.Load(), stats.Failed.Load())
+		} else if err == nil {
 			tracelog.InfoLogger.Printf("Objects deleted successfully: count=%d\n", deletionCount)
 		}
 		return err

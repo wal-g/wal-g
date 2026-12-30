@@ -8,6 +8,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/wal-g/tracelog"
 	"github.com/wal-g/wal-g/internal"
+	"github.com/wal-g/wal-g/internal/compression"
 	"github.com/wal-g/wal-g/internal/multistorage"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
 	"github.com/wal-g/wal-g/utility"
@@ -259,6 +260,19 @@ func (dh *DeleteHandler) HandleDeleteGarbage(ctx context.Context, args []string,
 	}
 
 	return dh.DeleteBeforeTargetWhere(ctx, target, confirm, predicate, folderFilter)
+}
+
+// IsGarbageWALSegment restricts Object Lock deferral to complete WAL segment files.
+func IsGarbageWALSegment(obj storage.Object) bool {
+	name, ok := strings.CutPrefix(obj.GetName(), utility.WalPath)
+	if !ok || strings.Contains(obj.GetAdditionalInfo(), "DELETE") {
+		return false
+	}
+	segment, ext, compressed := strings.Cut(name, ".")
+	if compressed && (ext == "" || strings.Contains(ext, ".") || compression.FindDecompressor(ext) == nil) {
+		return false
+	}
+	return isWalFilename(segment)
 }
 
 // ExtractDeleteGarbagePredicate extracts delete modifier the "delete garbage" command
