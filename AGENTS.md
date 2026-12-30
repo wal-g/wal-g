@@ -55,6 +55,15 @@ solely to defend against them.
   backup name and start LSN only when both WAL names are missing.
   Keep WALs on ambiguous or conflicting evidence.
   See `TestRecoveryPostgresWALSegmentSize` and `TestRecoveryGreenplumLegacyPermanentBackup`.
+- Policy deletion needs a non-permanent backup for forward WAL retention.
+  Treat deferred WAL cleanup as a preflight failure: `DeletionPlan.Execute`
+  can otherwise report it after deletion. See `TestDeletePolicyPostgresRefusesUnsafeCatalog`.
+- Policy deletion can resolve ambiguous WAL sizes only within a single cluster
+  and timeline: every backup must agree and one must uniquely confirm the size.
+  See `policyWALSegmentSize` and `TestDeletePolicyWALSizeEvidence`.
+- After sentinel removal, a retry cannot distinguish leftover payload from an
+  active upload. Stop on non-empty unpublished backup prefixes. See
+  `checkUnpublishedBackups` and `TestDeletePolicyInterruptedRemoval`.
 
 ### Reservation/deletion design under discussion
 

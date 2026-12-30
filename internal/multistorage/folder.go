@@ -117,7 +117,7 @@ func PinStorage(ctx context.Context, folder storage.Folder, name string) (storag
 	}
 	if name == "" {
 		if len(mf.configuredRootFolders) != 1 {
-			return nil, "", fmt.Errorf("recovery deletion requires --target-storage when several storages are configured")
+			return nil, "", fmt.Errorf("specify --target-storage when several storages are configured")
 		}
 		for configured := range mf.configuredRootFolders {
 			name = configured

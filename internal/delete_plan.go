@@ -743,7 +743,7 @@ func (p *DeletionPlan) Close() {
 }
 
 func (p *DeletionPlan) Print() {
-	tracelog.InfoLogger.Printf("Recovery inventory: storage=%s prefix=%s targets=%v (save this inventory for retries)",
+	tracelog.InfoLogger.Printf("Deletion inventory: storage=%s prefix=%s targets=%v (save this inventory for retries)",
 		p.StorageName, p.Root.GetPath(), p.TargetNames())
 	for _, detail := range p.Details {
 		tracelog.InfoLogger.Println(detail)
@@ -822,7 +822,7 @@ func (p *DeletionPlan) reportResults(confirmed bool, resultErr error) {
 				}
 			}
 		}
-		tracelog.InfoLogger.Printf("Recovery result: storage=%s prefix=%s backup=%s status=%s",
+		tracelog.InfoLogger.Printf("Deletion result: storage=%s prefix=%s backup=%s status=%s",
 			result.Storage, result.Prefix, result.Backup, result.Status)
 	}
 }
