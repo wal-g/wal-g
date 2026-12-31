@@ -160,9 +160,9 @@ func (idx *Index) PutBlockList(xblocklist *XBlockListIn) ([]string, error) {
 				return nil, fmt.Errorf("proxy: blocklist operation block %s is not committed", xb.ID)
 			}
 			if block.UploadedRev != 0 {
+				garbage = append(garbage, fmt.Sprintf("%s.%d", xb.ID, block.UploadedRev))
 				block.UploadedRev = 0
 				block.UploadedSize = 0
-				garbage = append(garbage, fmt.Sprintf("%s.%d", xb.ID, block.UploadedRev))
 			}
 		case BlockUncommitted:
 			if block.UploadedRev == 0 {
