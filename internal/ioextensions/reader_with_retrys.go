@@ -47,8 +47,11 @@ func (r *ReaderWithRetry) Read(p []byte) (int, error) {
 				return n, err
 			} else if err != nil {
 				tracelog.ErrorLogger.Printf("error while initializing reader: %v", err)
-				tracelog.ErrorLogger.PrintOnError(r.reader.Close())
-				r.reader = nil
+				r.lastErr = err
+				if r.reader != nil {
+					tracelog.ErrorLogger.PrintOnError(r.reader.Close())
+					r.reader = nil
+				}
 				r.attempt++
 				continue
 			}
