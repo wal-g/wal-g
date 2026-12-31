@@ -34,10 +34,6 @@ For example, `WALG_BACKUP_FILE_PART_SIZE=67108864` splits files larger than 64 M
 into separate archives. Restore detects file parts automatically; the setting is
 only needed when creating a backup. Shared with Redis/Valkey.
 
-* `MONGODB_RESTORE_DISABLE_HOST_RESETUP`
-
-Do not perform any MongoDB reconfiguration steps during `binary-backup-fetch`. Usefull when one might want just to restore original host state.
-
 * `OPLOG_ARCHIVE_AFTER_SIZE`
 
 Oplog archive batch in bytes which triggers upload to storage.
@@ -161,6 +157,8 @@ Then user should run command with parameters:
   * name of the backup to fetch
   * path to mongod config to get storage setting (like directoryPerDB and wiredTiger.collectionConfig.blockCompressor)
   * mongod version to check compatibility binary data of mongod
+
+Use the `--skip-mongo-reconfig` flag to skip all MongoDB reconfiguration steps and only restore the original host state.
 
 After successful command execution user should start mongod process (```service mongodb start```) 
 and re-initiate replset (```rs.initiate()```) because of command remove replset config.
