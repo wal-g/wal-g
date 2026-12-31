@@ -84,7 +84,6 @@ func (c RegularDeltaBackupConfigurator) Configure(
 
 	// When WALG_DELTA_ORIGIN = 'LATEST_FULL' we always make delta backup from full backup
 	// (incremental backups are not allowed)
-	var prevBackupName = previousBackup.Name
 	var prevFullBackupName *string
 	if prevBackupSentinelDto.IsIncremental {
 		prevFullBackupName = prevBackupSentinelDto.IncrementFullName
@@ -135,7 +134,7 @@ func (c RegularDeltaBackupConfigurator) Configure(
 
 	tracelog.InfoLogger.Printf("Delta backup from %s with LSN %v.\n", previousBackup.Name, prevBackupSentinelDto.LSN)
 	prevBackupInfo = PrevBackupInfo{
-		prevBackupName,
+		previousBackup.Name,
 		prevFullBackupName,
 		prevBackupSentinelDto}
 

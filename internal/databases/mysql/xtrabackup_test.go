@@ -7,8 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wal-g/wal-g/internal"
+	conf "github.com/wal-g/wal-g/internal/config"
+	"github.com/wal-g/wal-g/testtools"
+	"github.com/wal-g/wal-g/utility"
 )
 
 func TestIsXtrabackup(t *testing.T) {
@@ -219,4 +224,42 @@ func TestParseBinlogPosFromMariaDBBackupInfo(t *testing.T) {
 	assert.Equal(t, "mariadb-bin.000001", info.BinlogPos.FileName)
 	assert.Equal(t, int64(1298), info.BinlogPos.FilePosition)
 	assert.Equal(t, "0-1-6", info.BinlogPos.LastGTID)
+}
+
+func TestDeltaFromLatestFullRecordsFullBackupAsParent(t *testing.T) {
+	viper.Set(conf.DeltaMaxStepsSetting, 5)
+	viper.Set(conf.DeltaOriginSetting, "LATEST_FULL")
+	t.Cleanup(func() {
+		viper.Set(conf.DeltaMaxStepsSetting, nil)
+		viper.Set(conf.DeltaOriginSetting, nil)
+	})
+
+	const hostname, serverUUID, serverVersion = "host", "uuid", "8.0"
+	fullName, deltaName := "stream_20261230T010000Z", "stream_20261230T020000Z"
+	fullLSN, deltaLSN := LSN(100), LSN(200)
+
+	folder := testtools.MakeDefaultInMemoryStorageFolder()
+	backups := folder.GetSubFolder(utility.BaseBackupPath)
+	require.NoError(t, internal.UploadDto(t.Context(), backups, StreamSentinelDto{
+		LSN:      &fullLSN,
+		Hostname: hostname, ServerUUID: serverUUID, ServerVersion: serverVersion,
+	}, internal.SentinelNameFromBackup(fullName)))
+	require.NoError(t, internal.UploadDto(t.Context(), backups, StreamSentinelDto{
+		LSN:      &deltaLSN,
+		Hostname: hostname, ServerUUID: serverUUID, ServerVersion: serverVersion,
+		IsIncremental: true, IncrementFrom: &fullName, IncrementFullName: &fullName,
+		IncrementFromLSN: &fullLSN, IncrementCount: new(1),
+	}, internal.SentinelNameFromBackup(deltaName)))
+
+	latest, err := internal.NewBackupNameSelector(deltaName, true)
+	require.NoError(t, err)
+	configurator := NewRegularDeltaBackupConfigurator(folder, latest)
+	prev, incrementCount, err := configurator.Configure(t.Context(), false, hostname, serverUUID, serverVersion)
+	require.NoError(t, err)
+
+	// The parent must be the backup whose LSN the delta starts from, or it cannot be applied on restore.
+	assert.Equal(t, fullName, prev.name)
+	assert.Equal(t, fullLSN, *prev.sentinel.LSN)
+	assert.Equal(t, fullName, *prev.fullBackupName)
+	assert.Equal(t, 2, incrementCount)
 }
