@@ -34,8 +34,8 @@ single read. Larger reads reduce syscall CPU costs and improve throughput at the
 
 * `WALG_PREFETCH_DIR`
 
-By default WAL prefetch is storing prefetched data in pg_wal directory. This ensures that WAL can be easily moved from prefetch location to actual WAL consumption directory. But it may have negative consequences if you use it with pg_rewind in PostgreSQL 13.
-PostgreSQL 13 is able to invoke restore_command during pg_rewind. Prefetched WAL can generate false failure of pg_rewind. To avoid it you can either turn off prefetch during rewind (set WALG_DOWNLOAD_CONCURRENCY = 1) or place wal prefetch folder outside PGDATA. For details see [this pgsql-hackers thread](https://postgr.es/m/CAFh8B=kW8yY3yzA1=-w8BT90ejDoELhU+zho7F7k4J6D_6oPFA@mail.gmail.com).
+By default WAL prefetch is storing prefetched data in pg_wal directory. This ensures that WAL can be quickly moved from prefetch location to actual WAL consumption directory. But it may have negative consequences if you use it with pg_rewind in PostgreSQL 13 and later.
+PostgreSQL 13 and later is able to invoke restore_command during pg_rewind. Prefetched WAL can generate false failure of pg_rewind. To avoid it you can either turn off prefetch during rewind (set WALG_DOWNLOAD_CONCURRENCY = 1) or place wal prefetch folder outside PGDATA. For details see [this pgsql-hackers thread](https://postgr.es/m/CAFh8B=kW8yY3yzA1=-w8BT90ejDoELhU+zho7F7k4J6D_6oPFA@mail.gmail.com). If the prefetch folder is on another filesystem than pg_wal, WAL-G copies prefetched WAL instead of moving it. Copying is slower than moving, so prefetch is most efficient when the prefetch folder is on the same filesystem as pg_wal.
 
 * `WALG_UPLOAD_CONCURRENCY`
 
