@@ -2,6 +2,7 @@ package ioextensions_test
 
 import (
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/wal-g/wal-g/internal/ioextensions"
@@ -21,6 +22,36 @@ func (r *interruptedReader) Read(p []byte) (int, error) {
 }
 
 func (r *interruptedReader) Close() error { return nil }
+
+func TestReaderWithRetryOpenFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failures int
+		wantN    int
+		wantErr  error
+	}{
+		{"recovers", 1, 1, nil},
+		{"exhausted", 2, 0, io.ErrClosedPipe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opened := 0
+			reader := ioextensions.NewReaderWithRetry(func() (io.ReadCloser, error) {
+				opened++
+				if opened <= tc.failures {
+					return nil, io.ErrClosedPipe
+				}
+				return io.NopCloser(strings.NewReader("x")), nil
+			}, 2)
+			defer reader.Close()
+
+			buf := make([]byte, 1)
+			n, err := reader.Read(buf)
+			if n != tc.wantN || err != tc.wantErr || opened != 2 {
+				t.Fatalf("read = (%d, %v) after %d opens, want (%d, %v) after 2 opens", n, err, opened, tc.wantN, tc.wantErr)
+			}
+		})
+	}
+}
 
 func TestReaderWithRetryPreservesTerminalError(t *testing.T) {
 	opened := 0
