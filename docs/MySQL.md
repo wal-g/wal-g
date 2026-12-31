@@ -84,7 +84,7 @@ To configure block size (bytes) into which backup stream split. Blocks of this l
 To configure max file size (bytes) before compressing. If partition size become more than max file size, it split on several files.
 Backup file names have a suffix `_0000_0000.bz`.
 
-* `WALG_BACKUP_DOWNLOAD_MAX_RETRIES`
+* `WALG_BACKUP_DOWNLOAD_MAX_RETRY`
 
 Configure max attempts to download backup file. Default value `1`.
 
