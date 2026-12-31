@@ -52,6 +52,12 @@ fi
 # Should upload the file uncompressed without error
 wal-g st put testfile testfolder/testfile --no-compress 
 
+# Should not overwrite the uncompressed file by default
+if wal-g st put testfile testfolder/testfile --no-compress; then
+    echo "Error: Uncompressed object was overwritten without the -f flag"
+    exit 1
+fi
+
 # Should download the file uncompressed without error
 wal-g st get testfolder/testfile uncompressed_file --no-decompress
 
