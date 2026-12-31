@@ -2,6 +2,8 @@ package storagetools
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"strings"
 	"testing"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/wal-g/wal-g/internal/compression"
 	"github.com/wal-g/wal-g/internal/compression/lz4"
 	"github.com/wal-g/wal-g/pkg/storages/memory"
+	"github.com/wal-g/wal-g/pkg/storages/storage"
 )
 
 func assertNoBackslashKeys(t *testing.T, kvs *memory.KVS) {
@@ -63,4 +66,54 @@ func TestHandlePutObjectUsesPOSIXPaths(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestHandlePutObjectChecksStoredName(t *testing.T) {
+	put := func(folder storage.Folder, content, dstPath string, overwrite, compress bool) error {
+		uploader := internal.NewRegularUploader(compression.Compressors[lz4.AlgorithmName], folder)
+		return HandlePutObject(t.Context(), strings.NewReader(content), dstPath, uploader, overwrite, false, compress)
+	}
+	read := func(folder storage.Folder, name string) string {
+		reader, err := folder.ReadObject(t.Context(), name)
+		require.NoError(t, err)
+		defer reader.Close()
+		content, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		return string(content)
+	}
+
+	t.Run("uncompressed object is not overwritten without the flag", func(t *testing.T) {
+		folder := memory.NewFolder("test/", memory.NewKVS())
+		require.NoError(t, put(folder, "first", "dir/file", false, false))
+
+		require.ErrorContains(t, put(folder, "second", "dir/file", false, false), "object dir/file already exists")
+		require.Equal(t, "first", read(folder, "dir/file"))
+
+		require.NoError(t, put(folder, "third", "dir/file", true, false))
+		require.Equal(t, "third", read(folder, "dir/file"))
+	})
+
+	t.Run("compressed and uncompressed objects do not conflict", func(t *testing.T) {
+		folder := memory.NewFolder("test/", memory.NewKVS())
+		require.NoError(t, put(folder, "compressed", "dir/file", false, true))
+		require.NoError(t, put(folder, "plain", "dir/file", false, false))
+		require.Equal(t, "plain", read(folder, "dir/file"))
+	})
+
+	// S3 appends the object path to the folder path as is, so the leading slash has to be gone before the check.
+	t.Run("leading slash", func(t *testing.T) {
+		folder := &recordingFolder{Folder: memory.NewFolder("test/", memory.NewKVS())}
+		require.NoError(t, put(folder, "payload", "/dir/file", false, true))
+		require.Equal(t, []string{"dir/file.lz4"}, folder.checked)
+	})
+}
+
+type recordingFolder struct {
+	storage.Folder
+	checked []string
+}
+
+func (f *recordingFolder) Exists(ctx context.Context, name string) (bool, error) {
+	f.checked = append(f.checked, name)
+	return f.Folder.Exists(ctx, name)
 }

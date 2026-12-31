@@ -20,7 +20,12 @@ func HandlePutObject(
 	uploader internal.Uploader,
 	overwrite, encrypt, compress bool,
 ) error {
-	err := checkOverwrite(ctx, dstPath, uploader, overwrite)
+	dstPath = utility.SanitizePath(dstPath)
+	objectPath := dstPath
+	if compress && uploader.Compression() != nil {
+		objectPath = utility.AddFileExtension(objectPath, uploader.Compression().FileExtension())
+	}
+	err := checkOverwrite(ctx, objectPath, uploader, overwrite)
 	if err != nil {
 		return fmt.Errorf("check file overwrite: %v", err)
 	}
@@ -38,14 +43,14 @@ func HandlePutObject(
 	return nil
 }
 
-func checkOverwrite(ctx context.Context, dstPath string, uploader internal.Uploader, overwrite bool) error {
-	fullPath := utility.AddFileExtension(dstPath, uploader.Compression().FileExtension())
-	exists, err := uploader.Folder().Exists(ctx, fullPath)
+// checkOverwrite expects the path the object is stored at, including the compression extension.
+func checkOverwrite(ctx context.Context, objectPath string, uploader internal.Uploader, overwrite bool) error {
+	exists, err := uploader.Folder().Exists(ctx, objectPath)
 	if err != nil {
 		return fmt.Errorf("check object existence: %v", err)
 	}
 	if exists && !overwrite {
-		return fmt.Errorf("object %s already exists. To overwrite it, add the -f flag", fullPath)
+		return fmt.Errorf("object %s already exists. To overwrite it, add the -f flag", objectPath)
 	}
 	return nil
 }
