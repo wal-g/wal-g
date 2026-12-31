@@ -560,10 +560,13 @@ func (folder *Folder) DeleteObjects(ctx context.Context, objects []storage.Objec
 			}
 		}
 		if output != nil && len(output.Errors) > 0 {
-			failure := output.Errors[0]
-			return fmt.Errorf("S3 refused deletion of %s version %s: %s: %s (%d object failures)",
-				aws.ToString(failure.Key), aws.ToString(failure.VersionId),
-				aws.ToString(failure.Code), aws.ToString(failure.Message), len(output.Errors))
+			failures := make([]error, 0, len(output.Errors))
+			for _, failure := range output.Errors {
+				failures = append(failures, fmt.Errorf("S3 refused deletion of %q version %q: %s: %s",
+					aws.ToString(failure.Key), aws.ToString(failure.VersionId),
+					aws.ToString(failure.Code), aws.ToString(failure.Message)))
+			}
+			return fmt.Errorf("%d object failures: %w", len(failures), stderrors.Join(failures...))
 		}
 	}
 	return nil
