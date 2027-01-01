@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pkg/errors"
@@ -102,6 +103,27 @@ type WalFetchMessageHandler struct {
 	reader internal.StorageFolderReader
 }
 
+// Each request gets a new handler. Serialize the counter and file update across connections.
+var lastWALFetch struct {
+	mu       sync.Mutex
+	filename string
+	segment  string
+	attempts uint64
+}
+
+func recordWALFetch(filename, segment string) error {
+	lastWALFetch.mu.Lock()
+	defer lastWALFetch.mu.Unlock()
+
+	if lastWALFetch.filename != filename || lastWALFetch.segment != segment {
+		lastWALFetch.filename = filename
+		lastWALFetch.segment = segment
+		lastWALFetch.attempts = 0
+	}
+	lastWALFetch.attempts++
+	return os.WriteFile(filename, fmt.Appendf(nil, "%s %d\n", segment, lastWALFetch.attempts), 0600)
+}
+
 func (h *WalFetchMessageHandler) Handle(ctx context.Context, messageBody []byte) error {
 	args, err := daemon.BytesToArgs(messageBody)
 	if err != nil {
@@ -117,6 +139,12 @@ func (h *WalFetchMessageHandler) Handle(ctx context.Context, messageBody []byte)
 		return err
 	}
 	tracelog.DebugLogger.Printf("starting wal-fetch: %v -> %v\n", args[0], fullPath)
+
+	if status, _ := conf.GetSetting(conf.PgDaemonWALFetchStatusFile); status != "" && isWalFilename(walFileName) {
+		if err := recordWALFetch(status, walFileName); err != nil {
+			tracelog.WarningLogger.Printf("Failed to update WAL fetch status file %s: %v", status, err)
+		}
+	}
 
 	err = HandleWALFetch(ctx, h.reader, walFileName, fullPath, DaemonPrefetcher{})
 	if _, isArchNonExistErr := err.(internal.ArchiveNonExistenceError); isArchNonExistErr {

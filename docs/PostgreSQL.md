@@ -775,6 +775,23 @@ Directory passes are separated by at least five seconds. Storage selection is re
 using the existing multi-storage health cache; in-flight uploads are not moved between
 storages. Standalone `wal-push` and WAL delta mode retain their batch lifecycle.
 
+* `WALG_DAEMON_WAL_FETCH_STATUS_FILE`
+
+Optional path to a local file recording the last WAL segment requested through the daemon.
+For example, set `WALG_DAEMON_WAL_FETCH_STATUS_FILE=/run/wal-g/wal-fetch.status`
+and make the parent directory writable by the daemon. On Unix the daemon creates
+the file with mode `0600`. Leave the setting unset or empty to disable recording.
+
+After selecting storage and before fetching the WAL, the daemon writes one line
+with the segment name and the number of consecutive requests for it, for example
+`00000001000000000000007C 3`. The count starts at 1 and resets when a different
+segment is requested or the daemon restarts. It includes failed and ongoing fetches.
+Timeline history files, background prefetch and standalone `wal-g wal-fetch` do not
+affect the counter or the file.
+
+Readers should ignore empty or incomplete lines during a write. If the write fails,
+the daemon logs a warning and continues the fetch.
+
 ##### ``walg-daemon-client``
 
 Lightweight CLI in [`cmd/daemonclient`](https://github.com/wal-g/wal-g/tree/master/cmd/daemonclient), built via `make build_client`. Intended to be invoked from [`archive_command`](https://www.postgresql.org/docs/current/runtime-config-wal.html#GUC-ARCHIVE-COMMAND) and [`restore_command`](https://www.postgresql.org/docs/current/runtime-config-wal.html#GUC-RESTORE-COMMAND), so PostgreSQL forks the small client per segment instead of the full `wal-g` binary.
