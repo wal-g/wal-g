@@ -47,6 +47,9 @@ solely to defend against them.
   `tar_partitions` (`backup.go:GetTarNames`, `tars_to_extract_provider.go`);
   metadata filtering is not unconditional, and backups without file metadata
   are supported. Do not assume a new sentinel makes stale tar files harmless.
+- Backup names sort by timeline and segment, not by time: after `pg_upgrade` a new
+  cluster restarts at timeline 1. A deletion boundary must come from the same
+  order that selects the objects. See `delete_garbage_test.go`.
 - Empty directories are not payload. SeaweedFS 4.40 can return a CommonPrefix
   after its last object has been deleted. If checking for leftover data, inspect
   actual objects within the exact backup prefix, including zero-byte objects;
