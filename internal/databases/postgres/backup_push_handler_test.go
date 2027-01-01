@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,9 @@ import (
 	"github.com/wal-g/wal-g/internal"
 	"github.com/wal-g/wal-g/internal/compression"
 	"github.com/wal-g/wal-g/internal/compression/lz4"
+	"github.com/wal-g/wal-g/internal/multistorage"
+	"github.com/wal-g/wal-g/internal/multistorage/policies"
+	"github.com/wal-g/wal-g/internal/multistorage/stats"
 	"github.com/wal-g/wal-g/pkg/storages/memory"
 	"github.com/wal-g/wal-g/pkg/storages/storage"
 	"github.com/wal-g/wal-g/utility"
@@ -93,6 +98,61 @@ func TestHandleJournalInfo(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, int64(0), ji2.SizeToNextBackup)
 	})
+}
+
+func TestCheckBackupOrder(t *testing.T) {
+	const newBackup = "base_000000020000000000000005"
+
+	newFolder := func(backupNames ...string) storage.Folder {
+		// an unfinished backup must be ignored
+		objects := []string{"base_000000090000000000000001/tar_partitions/part_001.tar.lz4"}
+		for _, name := range backupNames {
+			objects = append(objects, internal.SentinelNameFromBackup(name))
+		}
+		folder := memory.NewFolder("", memory.NewKVS())
+		for _, object := range objects {
+			require.NoError(t, folder.PutObject(t.Context(), utility.BaseBackupPath+object, strings.NewReader("{}")))
+		}
+		return folder
+	}
+	broken := reservationInspectionFailure{Folder: newFolder(), list: true}
+
+	for _, tc := range []struct {
+		name     string
+		folders  map[string]storage.Folder
+		expected string
+	}{
+		{"no backups", map[string]storage.Folder{"default": newFolder()}, ""},
+		{"lower, equal and unknown backups", map[string]storage.Folder{"default": newFolder(
+			"base_000000020000000000000004", newBackup, "base_000000010000000000000009", "some_backup")}, ""},
+		{"higher backups", map[string]storage.Folder{"default": newFolder(
+			"base_000000020000000000000004", "base_000000020000000000000006_D_000000020000000000000004",
+			"base_0000000A0000000000000002", "base_000000030000000000000001")},
+			"storage has 3 backup(s) with a higher timeline or LSN than the new backup " + newBackup +
+				", the highest is base_0000000A0000000000000002 in storage default\n" + backupOrderHint},
+		{"higher backup after a broken failover storage", map[string]storage.Folder{
+			"default": newFolder("base_000000020000000000000006"), "failover1": broken, "failover2": newFolder("base_000000030000000000000001")},
+			"storage has 2 backup(s) with a higher timeline or LSN than the new backup " + newBackup +
+				", the highest is base_000000030000000000000001 in storage failover2\n"},
+		{"broken failover storage", map[string]storage.Folder{"default": newFolder(), "failover": broken}, ""},
+		{"broken upload storage", map[string]storage.Folder{"default": broken, "failover": newFolder()}, "LIST unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			folder := multistorage.NewFolder(tc.folders, stats.NewNopCollector(slices.Sorted(maps.Keys(tc.folders))))
+			folder, err := multistorage.UseFirstAliveStorage(t.Context(), multistorage.SetPolicies(folder, policies.TakeFirstStorage))
+			require.NoError(t, err)
+
+			bh := &BackupHandler{Arguments: BackupArguments{backupsFolder: utility.BaseBackupPath}}
+			require.NoError(t, bh.checkBackupOrder(t.Context(), folder, newBackup), "the check must be disabled by default")
+			bh.Arguments.EnableBackupOrderCheck()
+			err = bh.checkBackupOrder(t.Context(), folder, newBackup)
+			if tc.expected == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.expected)
+		})
+	}
 }
 
 func TestWaitForWALArchiveLSNBoundaries(t *testing.T) {

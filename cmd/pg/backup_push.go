@@ -114,6 +114,7 @@ var (
 			if waitForArchive {
 				arguments.EnableWaitForWALArchive()
 			}
+			arguments.EnableBackupOrderCheck()
 
 			backupHandler, err := postgres.NewBackupHandler(cmd.Context(), arguments)
 			tracelog.ErrorLogger.FatalOnError(err)
