@@ -66,6 +66,6 @@ func HandleBackupDelete(ctx context.Context, backupName string, downloader Delet
 		return err
 	}
 	tracelog.InfoLogger.Printf("Backup was deleted: %+v", backup)
-	purgeJournalInfo(ctx, backupName, dryRun)
+	purgeJournalInfo(ctx, backup.Name(), dryRun)
 	return nil
 }
