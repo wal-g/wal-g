@@ -625,6 +625,44 @@ Backups can be marked as permanent to prevent them from being removed when runni
 wal-g backup-mark example-backup -i
 ```
 
+#### Keep snapshots beyond a seven-day PITR window
+
+Suppose you take a full backup every midnight and archive WAL continuously. At noon on
+June 15, the seven-day point-in-time recovery (PITR) window starts at noon on June 8.
+Keep the ordinary June 8 full backup as the PITR anchor: it finished before the cutoff,
+so recovery can start there and replay continuous WAL to any timestamp in the window.
+
+You choose which older daily, weekly, monthly, and yearly snapshots to retain.
+Before running retention, mark each selected full backup as permanent. For example,
+using names from `wal-g backup-list`, mark two snapshots and preview deletion of
+ordinary backups older than the June 8 anchor:
+
+```bash
+wal-g backup-mark base_000000010000000000000012
+wal-g backup-mark base_000000010000000000000034
+anchor=base_000000010000000000000056
+wal-g delete before "$anchor"
+```
+
+After reviewing the dry run, apply it with the same anchor:
+
+```bash
+wal-g delete before "$anchor" --confirm
+```
+
+For each permanent full backup, WAL-G protects the WAL segment containing backup
+start through the segment containing backup stop, inclusive. This lets you restore
+that snapshot with `recovery_target = 'immediate'`. WAL between older snapshots can
+be pruned. From the ordinary anchor onward, keep continuous WAL for PITR.
+
+To retire a snapshot, remove its permanent mark before the next retention run:
+
+```bash
+wal-g backup-mark base_000000010000000000000012 -i
+```
+
+See [`delete garbage`](#delete-garbage) for cleanup of obsolete WAL and leftover backup files.
+
 
 ### ``catchup-push``
 
